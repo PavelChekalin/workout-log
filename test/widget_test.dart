@@ -4,6 +4,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workoutlog/data.dart';
 import 'package:workoutlog/main.dart';
 import 'package:workoutlog/onboarding_screen.dart';
+import 'package:workoutlog/programs.dart';
+import 'package:workoutlog/trainer_data.dart';
 import 'package:workoutlog/trainer_screen.dart';
 
 void main() {
@@ -109,5 +111,52 @@ void main() {
     await tester.pump();
     final btn3 = find.widgetWithText(FilledButton, 'Дальше');
     expect(tester.widget<FilledButton>(btn3).onPressed, isNotNull);
+  });
+
+  testWidgets('программу можно сменить: каталог и выбор другой (правка 20.10)',
+      (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final repo = Repository.instance;
+    repo.people.clear();
+    repo.exercises.clear();
+    repo.sessions.clear();
+    repo.trainerProfiles.clear();
+    await repo.init();
+    final p = repo.addPerson('Паша');
+
+    // Анкета пройдена, программа уже назначена — показывается карточка
+    // «Программа» с кнопкой смены.
+    repo.setTrainerProfile(
+        p.id,
+        TrainerProfile(
+          age: 35,
+          weight: 80,
+          program: kPrograms.first.id,
+          startDate: '2026-10-01',
+          weekdays: {1, 3, 5},
+        ));
+
+    await tester.pumpWidget(
+        const MaterialApp(home: TrainerScreen(key: ValueKey('switch'))));
+    await tester.pumpAndSettle();
+    expect(find.text('Сменить программу'), findsOneWidget);
+
+    // Жмём «Сменить программу» — открывается каталог типов тренировки.
+    final changeBtn = find.text('Сменить программу');
+    await tester.ensureVisible(changeBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(changeBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Выбери тип тренировки (программу)'), findsOneWidget);
+
+    // Выбираем другую программу — открывается настройка уже с ней.
+    final other = programById('ppl')!;
+    final otherItem = find.text(other.name).last;
+    await tester.ensureVisible(otherItem);
+    await tester.pumpAndSettle();
+    await tester.tap(otherItem);
+    await tester.pumpAndSettle();
+    expect(find.text('Выбрать другую программу'), findsOneWidget);
+    expect(find.text('Назначить: ${other.name}'), findsOneWidget);
   });
 }

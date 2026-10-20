@@ -15,6 +15,9 @@ analyzer:
     - android/**
     - ios/**
     - web/**
+    # Отложенные модули (часы/браслеты — future/health) в сборку не входят
+    # и не проверяются анализатором, пока их не вернут в приложение.
+    - future/**
 
 linter:
   # The lint rules applied to this project can be customized in the

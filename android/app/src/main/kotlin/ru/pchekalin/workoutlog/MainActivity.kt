@@ -28,17 +28,13 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-// FlutterFragmentActivity нужен health-плагину (запрос разрешений Health Connect).
+// FlutterFragmentActivity — базовый класс (нужен был health-плагину, который
+// убран из приложения 20.10 — модуль часов вынесен отдельно, в future/health).
 class MainActivity : FlutterFragmentActivity() {
     private val rcVideo = 7711
     private val rcStorage = 7712
     private val rcPick = 7713
     private val rcMedia = 7714
-    private val rcHealthPerm = 7715
-    private val rcHealthAr = 7716
-
-    // Ожидание ответа окна разрешений Health Connect.
-    private var healthPermResult: MethodChannel.Result? = null
 
     // Состояние одной записи видео — живёт, пока открыта камера.
     private var videoResult: MethodChannel.Result? = null
@@ -71,52 +67,6 @@ class MainActivity : FlutterFragmentActivity() {
                         vibrateNow()
                         beepNow()
                         result.success(null)
-                    }
-                    else -> result.notImplemented()
-                }
-            }
-
-        // Запрос разрешений Health Connect (диагностика 15.10):
-        // 1) Прямое окно Health Connect (PermissionsActivity) на Realme
-        //    помечено android:permission=GRANT_RUNTIME_PERMISSIONS —
-        //    системой запрещено обычным приложениям (SecurityException,
-        //    окно закрывается за 4 мс, «реакции нет»);
-        // 2) Штатный запрос пакета health шлёт действие
-        //    androidx.health.*, которого контроллер прошивки не знает.
-        // Просим health-разрешения ОБЫЧНЫМ системным запросом (как
-        // «Физическую активность»); если он не прошёл — открываем дом
-        // Health Connect, где доступ выдаётся вручную.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "workout/health")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "requestPermissions" -> {
-                        if (healthPermResult != null) {
-                            result.success(false)
-                            return@setMethodCallHandler
-                        }
-                        healthPermResult = result
-                        // Шагам сначала нужно системное разрешение
-                        // «Физическая активность» (Android 13+), дальше —
-                        // сами health-разрешения обычным системным
-                        // запросом (прямое окно Health Connect на Realme
-                        // прошивкой запрещено).
-                        val ar = Manifest.permission.ACTIVITY_RECOGNITION
-                        val arGranted = ContextCompat.checkSelfPermission(this, ar) ==
-                            PackageManager.PERMISSION_GRANTED
-                        Log.i("wl-health", "request: AR granted=$arGranted")
-                        if (arGranted) {
-                            requestHealthPermissions()
-                        } else {
-                            ActivityCompat.requestPermissions(
-                                this, arrayOf(ar), rcHealthAr
-                            )
-                        }
-                    }
-                    "openHealthHome" -> {
-                        // Дом Health Connect — финальный ручной путь:
-                        // Приложения → Журнал тренировок → Шаги/Пульс.
-                        openHealthHome()
-                        result.success(true)
                     }
                     else -> result.notImplemented()
                 }
@@ -310,46 +260,6 @@ class MainActivity : FlutterFragmentActivity() {
         )
     }
 
-    // Запрос health-разрешений обычным системным запросом (диагностика
-    // 15.10: прямое окно Health Connect — PermissionsActivity — на Realme
-    // помечено android:permission=GRANT_RUNTIME_PERMISSIONS, системой
-    // закрыто для обычных приложений: SecurityException → мгновенная
-    // отмена resultCode=0, «реакции нет»). Системный запрос показывает
-    // своё окно само (как для «Физической активности»).
-    private fun requestHealthPermissions() {
-        try {
-            Log.i("wl-health", "framework request (health perms)")
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(
-                    "android.permission.health.READ_STEPS",
-                    "android.permission.health.READ_HEART_RATE"
-                ),
-                rcHealthPerm
-            )
-        } catch (e: Exception) {
-            Log.i("wl-health", "framework request failed: ${e.message}")
-            val res = healthPermResult
-            healthPermResult = null
-            res?.success(false)
-        }
-    }
-
-    // Дом Health Connect (TrampolineActivity — без системных ограничений,
-    // проверено adb 15.10): там человек сам выдаёт доступ —
-    // Приложения → Журнал тренировок → Шаги/Пульс.
-    private fun openHealthHome() {
-        try {
-            Log.i("wl-health", "open HC home (manual grant)")
-            startActivity(
-                Intent("android.health.connect.action.MANAGE_HEALTH_DATA")
-                    .setPackage("com.google.android.healthconnect.controller")
-            )
-        } catch (e: Exception) {
-            Log.i("wl-health", "HC home failed: ${e.message}")
-        }
-    }
-
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == rcPick) {
@@ -419,32 +329,6 @@ class MainActivity : FlutterFragmentActivity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == rcHealthAr) {
-            val granted = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-            Log.i("wl-health", "AR dialog answered, granted=$granted")
-            if (granted) {
-                requestHealthPermissions()
-            } else {
-                val res = healthPermResult
-                healthPermResult = null
-                res?.success(false)
-            }
-            return
-        }
-        if (requestCode == rcHealthPerm) {
-            // Ответ системного запроса health-разрешений. granted=false —
-            // не беда и не конец: Dart попробует штатный путь, а потом
-            // откроет дом Health Connect для ручной выдачи.
-            val granted = grantResults.isNotEmpty() &&
-                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
-            Log.i("wl-health", "health request answered, granted=$granted " +
-                "results=${grantResults.toList()}")
-            val res = healthPermResult
-            healthPermResult = null
-            res?.success(granted)
-            return
-        }
         if (requestCode == rcMedia) {
             val action = mediaAction
             val res = mediaResult

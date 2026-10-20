@@ -21,7 +21,8 @@ android {
         applicationId = "ru.pchekalin.workoutlog"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        // health (часы/браслеты, Health Connect) требует Android 8.0+ (API 26).
+        // minSdk 26 (Android 8.0) — было требованием модуля часов
+        // (Health Connect), который сейчас вынесен отдельно (future/health).
         minSdk = maxOf(26, flutter.minSdkVersion)
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION

@@ -213,7 +213,7 @@ class ErrorLog {
     // хранилище само недоступно.
     SharedPreferences.getInstance()
         .then((p) => p.setString(_prefsKey, text))
-        .catchError((_) {});
+        .catchError((_) => false);
   }
 
   @visibleForTesting

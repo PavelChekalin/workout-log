@@ -34,6 +34,45 @@ const List<String> kWeekdayNames = [
 String fmtKg(double v) =>
     v == v.roundToDouble() ? v.toInt().toString() : '$v';
 
+/// Каталог программ — выбор типа тренировки (нижний лист со списком).
+/// Возвращает выбранную программу или null (закрыли без выбора).
+Future<Program?> pickProgramSheet(BuildContext context, {Program? current}) {
+  return showModalBottomSheet<Program>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        padding: const EdgeInsets.only(bottom: 12),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Text('Выбери тип тренировки (программу)',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+          ),
+          ...kPrograms.map((prog) {
+            final active = prog.id == current?.id;
+            return ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+              leading: Icon(active
+                  ? Icons.radio_button_checked
+                  : Icons.fitness_center),
+              title: Text(prog.name),
+              subtitle: Text(
+                '${prog.daysPerWeek} дн./нед. · ${prog.description}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onTap: () => Navigator.pop(ctx, prog),
+            );
+          }),
+        ],
+      ),
+    ),
+  );
+}
+
 /// Главный экран тренера.
 class TrainerScreen extends StatefulWidget {
   const TrainerScreen({super.key});
@@ -569,12 +608,26 @@ class _TrainerScreenState extends State<TrainerScreen> {
             Text('Старт: ${profile.startDate ?? '—'}',
                 style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 8),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 OutlinedButton.icon(
-                  onPressed: () => _openSetup(program),
+                  onPressed: () async {
+                    // Смена типа тренировки: каталог программ (правка Паши
+                    // 20.10 — раньше можно было только веса/дни поменять).
+                    final picked = await pickProgramSheet(context,
+                        current: program);
+                    if (picked == null || !mounted) return;
+                    _openSetup(picked);
+                  },
                   icon: const Icon(Icons.swap_horiz),
                   label: const Text('Сменить программу'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => _openSetup(program),
+                  icon: const Icon(Icons.tune),
+                  label: const Text('Настроить веса и дни'),
                 ),
               ],
             ),
@@ -942,22 +995,47 @@ class ProgramSetupScreen extends StatefulWidget {
 
 class _ProgramSetupScreenState extends State<ProgramSetupScreen> {
   final repo = Repository.instance;
+
+  /// Программа (тип тренировки) — её можно поменять прямо на этом экране.
+  late Program _program = widget.program;
+
   late Set<int> weekdays = widget.initialWeekdays.isNotEmpty
       ? {...widget.initialWeekdays}
       : suggestWeekdays(widget.program.daysPerWeek);
-  late final Map<String, TextEditingController> weightCtrls;
+  late Map<String, TextEditingController> weightCtrls;
 
   @override
   void initState() {
     super.initState();
-    final suggested = suggestStartWeights(
-        repo, widget.personId, widget.program);
+    weightCtrls = {};
+    _fillWeights();
+  }
+
+  /// Пересобрать поля стартовых весов под текущую программу.
+  void _fillWeights() {
+    for (final c in weightCtrls.values) {
+      c.dispose();
+    }
+    final suggested = suggestStartWeights(repo, widget.personId, _program);
     weightCtrls = {
       for (final techId in neededTechIds(
-          program: widget.program, weekdays: weekdays, limits: widget.limits))
+          program: _program, weekdays: weekdays, limits: widget.limits))
         techId: TextEditingController(
             text: suggested[techId] == null ? '' : fmtKg(suggested[techId]!)),
     };
+  }
+
+  /// Смена типа тренировки прямо здесь (правка Паши 20.10: раньше программу
+  /// назначали один раз и сменить её было нельзя — только веса и дни).
+  Future<void> _switchProgram() async {
+    final picked = await pickProgramSheet(context, current: _program);
+    if (picked == null || !mounted) return;
+    setState(() {
+      _program = picked;
+      // Дни тренировок остаются прежние (их видно чипами ниже и правят
+      // вручную), веса — подсказка из журнала для новой программы.
+      _fillWeights();
+    });
   }
 
   @override
@@ -987,7 +1065,7 @@ class _ProgramSetupScreenState extends State<ProgramSetupScreen> {
     final created = assignProgram(
       repo: repo,
       personId: widget.personId,
-      program: widget.program,
+      program: _program,
       weekdays: weekdays,
       limits: widget.limits,
       startWeights: startWeights,
@@ -1006,13 +1084,21 @@ class _ProgramSetupScreenState extends State<ProgramSetupScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final p = widget.program;
+    final p = _program;
     return Scaffold(
       appBar: AppBar(title: Text(p.name)),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text(p.description),          const SizedBox(height: 16),
+          Text(p.description),
+          const SizedBox(height: 12),
+          // Тип тренировки меняется прямо здесь (правка Паши 20.10).
+          OutlinedButton.icon(
+            onPressed: _switchProgram,
+            icon: const Icon(Icons.swap_horiz),
+            label: const Text('Выбрать другую программу'),
+          ),
+          const SizedBox(height: 16),
           Text('Дни тренировок',
               style: Theme.of(context)
                   .textTheme

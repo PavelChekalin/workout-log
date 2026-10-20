@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data.dart';
 import 'coach_lines.dart';
-import 'health.dart';
 import 'reminders.dart';
 import 'trainer_screen.dart';
 import 'trial.dart';
@@ -21,60 +21,6 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final repo = Repository.instance;
-
-  /// Состояние Health Connect (шаги/пульс владельца).
-  TodayHealth _health = const TodayHealth();
-
-  @override
-  void initState() {
-    super.initState();
-    _reloadHealth();
-  }
-
-  Future<void> _reloadHealth() async {
-    final h = await HealthBridge.load();
-    if (!mounted) return;
-    setState(() => _health = h);
-  }
-
-  Future<void> _requestHealth() async {
-    final ok = await HealthBridge.requestAccess();
-    if (!mounted) return;
-    if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Нет доступа к данным Health Connect. Сейчас '
-              'откроется Health Connect — разреши там: Приложения → '
-              'Журнал тренировок → Шаги и Пульс.')));
-    }
-    await _reloadHealth();
-  }
-
-  /// Выбрать, чьи данные часов показывать (по умолчанию — первый участник).
-  Future<void> _pickHealthProfile() async {
-    if (repo.people.isEmpty) return;
-    final current = repo.healthProfile?.id;
-    final picked = await showDialog<String>(
-      context: context,
-      builder: (_) => SimpleDialog(
-        title: const Text('Данные часов принадлежат'),
-        children: [
-          RadioGroup<String>(
-            groupValue: current,
-            onChanged: (v) => Navigator.pop(context, v),
-            child: Column(
-              children: [
-                for (final p in repo.people)
-                  RadioListTile<String>(value: p.id, title: Text(p.name)),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-    if (picked == null || !mounted) return;
-    await repo.setHealthProfileId(picked);
-    setState(() {});
-  }
 
   /// Пересчитать расписание напоминаний под текущие программы.
   Future<void> _rescheduleReminders() async {
@@ -207,63 +153,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ],
-              ],
-            ),
-          ),
-          const _SectionTitle('Данные с часов и браслетов'),
-          Card(
-            color: Theme.of(context).colorScheme.surfaceContainerHigh,
-            elevation: 0,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: Column(
-              children: [
-                ListTile(
-                  title: const Text('Чьи данные показывать'),
-                  subtitle: Text(repo.healthProfile?.name ?? 'Нет участников'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _pickHealthProfile,
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: Icon(
-                    !_health.sdkReady
-                        ? Icons.help_outline
-                        : _health.granted
-                            ? Icons.check_circle_outline
-                            : Icons.error_outline,
-                  ),
-                  title: Text(!_health.sdkReady
-                      ? 'Health Connect не найден'
-                      : _health.granted
-                          ? 'Доступ выдан'
-                          : 'Доступ не выдан'),
-                  subtitle: Text(!_health.sdkReady
-                      ? 'Это приложение видит только встроенный в телефон '
-                          'Health Connect (Android 15+).'
-                      : _health.granted
-                          ? 'Шаги и пульс за сегодня появятся на экране '
-                              '«Сегодня» одной строкой сверху.'
-                          : 'Данные берутся из Health Connect — только с '
-                              'телефона владельца. Жми «Дать доступ» — '
-                              'окно откроется само.'),
-                  trailing: _health.sdkReady
-                      ? _health.granted
-                          ? TextButton(
-                              onPressed: () async {
-                                await HealthBridge.revokeAccess();
-                                await _reloadHealth();
-                              },
-                              child: const Text('Забрать'),
-                            )
-                          : TextButton(
-                              onPressed: _requestHealth,
-                              child: const Text('Дать доступ'),
-                            )
-                      : TextButton(
-                          onPressed: HealthBridge.installHealthConnect,
-                          child: const Text('Установить'),
-                        ),
-                ),
               ],
             ),
           ),
@@ -919,27 +808,7 @@ class AboutScreen extends StatelessWidget {
             elevation: 0,
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            child: ListTile(
-              leading: Icon(Icons.bug_report_outlined,
-                  color: theme.colorScheme.primary),
-              title: const Text('Жалоба или вопрос'),
-              subtitle: const Text(
-                  'Если что-то работает не так — нажми «Скопировать лог '
-                  'ошибки» и отправь текст в Телеграм.'),
-              trailing: TextButton(
-                onPressed: ErrorLog.lastError == null
-                    ? null
-                    : () async {
-                        await Clipboard.setData(
-                            ClipboardData(text: ErrorLog.lastError!));
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                            content: Text('Лог ошибки скопирован — '
-                                'вставь его в Телеграм')));
-                      },
-                child: const Text('Копировать'),
-              ),
-            ),
+            child: const _FeedbackCard(),
           ),
           const SizedBox(height: 8),
           Text(
@@ -947,6 +816,130 @@ class AboutScreen extends StatelessWidget {
             '(экран «Настройки» → «Данные») — если телефон потеряется, '
             'данные не потеряются.',
             style: TextStyle(fontSize: 12.5, color: muted),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Карточка «Жалоба, вопрос или предложение» (правка Паши 20.10).
+///
+/// Механика: интернета в приложении нет, поэтому сообщение собирается
+/// вручную — пишем текст (что хотелось бы видеть или что сломалось) и жмём
+/// «Скопировать»: в буфер попадает текст + последняя ошибка приложения
+/// (если была). Дальше Паша вставляет это в Телеграм.
+class _FeedbackCard extends StatefulWidget {
+  const _FeedbackCard();
+
+  @override
+  State<_FeedbackCard> createState() => _FeedbackCardState();
+}
+
+class _FeedbackCardState extends State<_FeedbackCard> {
+  static const String _prefsKey = 'workout_feedback';
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  /// Черновик сохраняется сразу — закрыл экран, не потерял.
+  Future<void> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getString(_prefsKey) ?? '';
+    if (!mounted) return;
+    if (saved.isNotEmpty) _controller.text = saved;
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefsKey, _controller.text.trim());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Что уйдёт в буфер: пожелание + лог последней ошибки (если был).
+  String _message() {
+    final b = StringBuffer();
+    final wish = _controller.text.trim();
+    b.writeln(wish.isEmpty
+        ? 'Жалоба, вопрос или предложение из «Журнала тренировок»:'
+        : wish);
+    final err = ErrorLog.lastError;
+    if (err != null) {
+      b.writeln();
+      b.writeln('--- Последняя ошибка приложения ---');
+      b.write(err);
+    }
+    return b.toString();
+  }
+
+  Future<void> _copy() async {
+    await _save();
+    await Clipboard.setData(ClipboardData(text: _message()));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Скопировано — вставь в Телеграм')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final hasError = ErrorLog.lastError != null;
+    return Padding(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(Icons.bug_report_outlined, color: theme.colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text('Жалоба, вопрос или предложение',
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.bold)),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          Text(
+            'Напиши, что хотелось бы видеть в приложении или что сломалось. '
+            'Интернета здесь нет — текст копируется в буфер, дальше вставь '
+            'его в Телеграм.',
+            style: TextStyle(fontSize: 12.5, color: muted),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _controller,
+            minLines: 3,
+            maxLines: 5,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: const InputDecoration(
+              hintText: 'Например: хочу видеть вес до подхода и после',
+              isDense: true,
+            ),
+            onChanged: (_) => _save(),
+          ),
+          if (hasError) ...[
+            const SizedBox(height: 6),
+            Text('К сообщению приложится последняя ошибка приложения.',
+                style: TextStyle(fontSize: 12, color: muted)),
+          ],
+          const SizedBox(height: 10),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: _copy,
+              icon: const Icon(Icons.copy),
+              label: const Text('Скопировать для Телеграма'),
+            ),
           ),
         ],
       ),
