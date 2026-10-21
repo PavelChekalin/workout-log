@@ -1,13 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data.dart';
 import 'coach_lines.dart';
 import 'reminders.dart';
 import 'trainer_screen.dart';
+import 'transfer.dart';
 import 'trial.dart';
 import 'ui.dart';
 
@@ -21,6 +27,16 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   final repo = Repository.instance;
+
+  /// Поле пароля группы (пишется в хранилище по мере ввода).
+  late final TextEditingController _groupCtrl =
+      TextEditingController(text: repo.groupPassword);
+
+  @override
+  void dispose() {
+    _groupCtrl.dispose();
+    super.dispose();
+  }
 
   /// Пересчитать расписание напоминаний под текущие программы.
   Future<void> _rescheduleReminders() async {
@@ -264,6 +280,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                 ),
+                const ListTile(
+                  title: Text('Как записываем подходы'),
+                  subtitle: Text(
+                      '«За круг» — все участники по очереди записывают по '
+                      'одному подходу (как в зале: сделал подход — отошёл). '
+                      '«Каждый подход» — привычный способ.'),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Wrap(
+                    spacing: 6,
+                    children: [
+                      ChoiceChip(
+                        label: const Text('Каждый подход'),
+                        selected: !repo.roundMode,
+                        onSelected: (_) {
+                          repo.setRecordMode('each');
+                          setState(() {});
+                        },
+                      ),
+                      ChoiceChip(
+                        label: const Text('За круг'),
+                        selected: repo.roundMode,
+                        onSelected: (_) {
+                          repo.setRecordMode('round');
+                          setState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                   child: Row(
@@ -344,18 +391,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 ListTile(
                   leading: const Icon(Icons.upload_file),
-                  title: const Text('Экспорт (сохранить копию)'),
+                  title: const Text('Экспорт текстом'),
                   subtitle: const Text('Показать все данные текстом — можно скопировать и сохранить'),
                   onTap: _showExport,
                 ),
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.download),
-                  title: const Text('Импорт (загрузить копию)'),
+                  title: const Text('Импорт текстом'),
                   subtitle: const Text('Вставить сохранённый текст и восстановить данные'),
                   onTap: _showImport,
                 ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.save_alt),
+                  title: const Text('Сохранить копию в файл'),
+                  subtitle: const Text(
+                      'Файл ляжет в «Загрузки» телефона — переживёт удаление и переустановку приложения'),
+                  onTap: _exportToFile,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.file_open),
+                  title: const Text('Загрузить копию из файла'),
+                  subtitle: const Text(
+                      'Выбрать файл из «Загрузок» и восстановить данные (полная замена)'),
+                  onTap: _importFromFile,
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.fitness_center),
+                  title: const Text('Отправить тренировку (файл)'),
+                  subtitle: const Text(
+                      'Одна тренировка за дату — участникам группы, чтобы у них она влилась в журнал'),
+                  onTap: _sendWorkoutFile,
+                ),
               ],
+            ),
+          ),
+          const _SectionTitle('Файлы для группы'),
+          Card(
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            elevation: 0,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _groupCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Пароль группы',
+                      hintText: 'Пусто = файлы без пароля',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                    onChanged: (v) => repo.setGroupPassword(v),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Если пароль задан — все файлы (копия и тренировки) '
+                    'запираются им: посторонний не прочитает. Участники '
+                    'группы вводят тот же пароль при загрузке файла. '
+                    'Пароль передаётся словами, не через файлы.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const _SectionTitle('О приложении'),
@@ -538,6 +644,285 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } else {
       _snack('Не получилось прочитать текст — проверьте, что скопировано целиком');
     }
+  }
+
+  // ---------- Файловый обмен (правка 21.10.2026) ----------
+
+  /// Сохранить копию всей истории файлом и отправить системным окном
+  /// «Поделиться» (Android 11+ приложениям писать в «Загрузки» напрямую
+  /// запрещает — оттуда файл и ляжет в «Загрузки» через «Сохранить»).
+  Future<void> _exportToFile() async {
+    final marks = await _askMarks();
+    if (marks == null) return;
+    try {
+      final text = buildHistoryJson(repo,
+          group: marks.$1,
+          purpose: marks.$2,
+          password: repo.groupPassword.isEmpty ? null : repo.groupPassword);
+      final name =
+          'Журнал-тренировок-копия-${isoDate(DateTime.now())}.json';
+      final file = File('${Directory.systemTemp.path}/$name');
+      await file.writeAsString(text, flush: true);
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'application/json')],
+        text: 'Копия журнала тренировок — сохраните в Загрузки или отправьте',
+      );
+    } catch (_) {
+      _snack('Не получилось подготовить файл');
+    }
+  }
+
+  /// Загрузить копию из файла: определяем метку — история или тренировка.
+  Future<void> _importFromFile() async {
+    final res = await FilePicker.pickFiles(
+      type: FileType.any,
+      withData: true,
+    );
+    if (res == null || res.files.isEmpty) return;
+    final bytes = res.files.first.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      _snack('Файл пустой');
+      return;
+    }
+    final raw = utf8.decode(bytes, allowMalformed: true);
+
+    // Пароль: если файл заперт — спросим.
+    String? password = repo.groupPassword.isEmpty ? null : repo.groupPassword;
+    TransferFile? parsed;
+    try {
+      parsed = parseTransferFile(raw, password: password);
+    } on TransferPasswordNeeded {
+      password = await _askPassword();
+      if (password == null) return;
+      try {
+        parsed = parseTransferFile(raw, password: password);
+      } on TransferPasswordWrong {
+        _snack('Пароль не подошёл');
+        return;
+      } on FormatException catch (e) {
+        _snack(e.message);
+        return;
+      }
+    } on TransferPasswordWrong {
+      _snack('Пароль не подошёл');
+      return;
+    } on FormatException catch (e) {
+      _snack(e.message);
+      return;
+    }
+
+    if (parsed.kind == 'workout') {
+      // Одна тренировка — вливаем, ничего не заменяя.
+      final ok = await _confirm(
+        title: 'Влить тренировку?',
+        message:
+            'Тренировка за ${parsed.date ?? '?'}'
+            '${parsed.group == null ? '' : '\nГруппа: ${parsed.group}'}'
+            '${parsed.purpose == null ? '' : '\nДля: ${parsed.purpose}'}'
+            '\n\nЗаписи добавятся к вашим, ничего не затирается.',
+        action: 'Влить',
+      );
+      if (ok != true) return;
+      final report = mergeWorkout(repo, parsed);
+      setState(() {});
+      _snack('Готово: $report');
+      return;
+    }
+
+    // История — полная замена (как текстовый импорт).
+    final ok = await _confirm(
+      title: 'Заменить все данные?',
+      message:
+          'Это ФАЙЛ ИСТОРИИ'
+          '${parsed.group == null ? '' : '\nГруппа: ${parsed.group}'}'
+          '${parsed.purpose == null ? '' : '\nДля: ${parsed.purpose}'}'
+          '\n\nВСЕ текущие данные будут заменены данными из файла!',
+      action: 'Заменить',
+    );
+    if (ok != true) return;
+    final done = repo.importJson(parsed.data);
+    if (done) {
+      setState(() {});
+      _snack('Данные восстановлены из файла');
+    } else {
+      _snack('Не получилось прочитать файл');
+    }
+  }
+
+  /// Отправить файл ОДНОЙ тренировки участникам группы (п.6).
+  Future<void> _sendWorkoutFile() async {
+    // Выбор даты: последние записанные даты сверху.
+    final dates = repo.recordedDates().toList()..sort((a, b) => b.compareTo(a));
+    if (dates.isEmpty) {
+      _snack('Пока нет записанных тренировок');
+      return;
+    }
+    final picked = await showModalBottomSheet<DateTime>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => SafeArea(
+        child: SizedBox(
+          height: 420,
+          child: ListView(
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('Какую тренировку отправить?',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ),
+              for (final d in dates.take(60))
+                ListTile(
+                  title: Text(formatDateRu(DateTime.parse(d))),
+                  subtitle: Text(_workoutSummaryLine(DateTime.parse(d))),
+                  onTap: () => Navigator.pop(context, DateTime.parse(d)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+
+    // Метка адресата/группы (правка 21.10.2026: п.6 — чтобы файлы группы
+    // было видно, кому и от кого).
+    final marks = await _askMarks();
+    if (marks == null) return;
+
+    final text = buildWorkoutJson(repo, picked,
+        group: marks.$1,
+        purpose: marks.$2,
+        password: repo.groupPassword.isEmpty ? null : repo.groupPassword);
+    final name = 'Тренировка-${isoDate(picked)}.json';
+    final file = File('${Directory.systemTemp.path}/$name');
+    try {
+      await file.writeAsString(text, flush: true);
+    } catch (_) {
+      _snack('Не получилось подготовить файл');
+      return;
+    }
+    await Share.shareXFiles(
+      [XFile(file.path, mimeType: 'application/json')],
+      text: 'Тренировка ${formatDateRu(picked)} · подходов: ${_daySetsCount(picked)} · '
+          'тоннаж ≈ ${grouped(_dayVolume(picked))} кг',
+    );
+  }
+
+  int _daySetsCount(DateTime date) {
+    var n = 0;
+    for (final p in repo.people) {
+      n += repo.dayStats(date, p.id).$1;
+    }
+    return n;
+  }
+
+  double _dayVolume(DateTime date) {
+    var v = 0.0;
+    for (final p in repo.people) {
+      v += repo.dayStats(date, p.id).$2;
+    }
+    return v;
+  }
+
+  String _workoutSummaryLine(DateTime date) {
+    final n = _daySetsCount(date);
+    if (n == 0) return 'подходов нет';
+    return '$n подх. · ${grouped(_dayVolume(date))} кг';
+  }
+
+  Future<String?> _askPassword() {
+    final ctrl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Файл заперт паролем'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          obscureText: true,
+          decoration: const InputDecoration(
+            labelText: 'Пароль группы',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, ctrl.text),
+            child: const Text('Открыть'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Диалог меток файла: группа и кому предназначен (оба необязательны).
+  /// Возвращает (группа, адресат) или null — отменили.
+  Future<(String?, String)?> _askMarks() {
+    final groupCtrl = TextEditingController();
+    final toCtrl = TextEditingController();
+    return showDialog<(String?, String)>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: const Text('Метка файла'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: groupCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Группа (необязательно)',
+                hintText: 'Например: СБ',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: toCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Кому предназначен (необязательно)',
+                hintText: 'Например: Дима',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена')),
+          FilledButton(
+            onPressed: () => Navigator.pop(
+                context, (groupCtrl.text.trim(), toCtrl.text.trim())),
+            child: const Text('Отправить'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<bool?> _confirm(
+      {required String title, required String message, required String action}) {
+    return showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Отмена')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      ),
+    );
   }
 
   void _snack(String msg) {

@@ -323,11 +323,18 @@ class _MainScreenState extends State<MainScreen> {
       ...w.done,
       if (w.end != null) [w.start, w.end!],
     ];
-    // Фраза по итогу: весь план дня записан — «план выполнен», иначе «частично».
+    // Фраза по итогу: весь план дня записан — «план выполнен», иначе
+    // «частично»; финальная реплика — заключительная по статистике дня
+    // (правка 21.10.2026).
     String? endLine;
+    var daySets = 0;
+    var dayVolume = 0.0;
     for (final p in repo.people) {
+      final (sets, vol) = repo.dayStats(DateTime.now(), p.id);
+      daySets += sets;
+      dayVolume += vol;
       final planDay = _todayPlanDayFor(p);
-      if (planDay == null) continue;
+      if (planDay == null || endLine != null) continue;
       var allDone = true;
       for (final e in planDay.exercises) {
         final ex = exerciseByTech(repo, e.techId);
@@ -341,7 +348,11 @@ class _MainScreenState extends State<MainScreen> {
       endLine = coachLine(
           repo.trainerTone,
           allDone ? CoachEvent.planDone : CoachEvent.planPartial);
-      break;
+    }
+    // Заключительная реплика тренера поверх итога плана.
+    final finale = coachLine(repo.trainerTone, CoachEvent.finale);
+    if (finale != null) {
+      endLine = endLine == null ? finale : '$endLine\n$finale';
     }
     await showDialog<void>(
       context: context,
@@ -349,6 +360,8 @@ class _MainScreenState extends State<MainScreen> {
           elapsedSec: elapsed,
           kcalByPerson: kcalByPerson,
           segments: segments,
+          daySets: daySets,
+          dayVolume: dayVolume,
           line: endLine),
     );
   }
@@ -496,11 +509,29 @@ class _MainScreenState extends State<MainScreen> {
                     ? _noParticipants()
                     : dayExercises.isEmpty
                         ? _emptyExercises()
-                        : ListView.builder(
-                            padding: const EdgeInsets.only(top: 8, bottom: 96),
+                        : ReorderableListView.builder(
+                            // Перетаскивание плиток (правка 21.10.2026):
+                            // долгое нажатие на плитку — вибрация и можно
+                            // тащить. Порядок сохраняется по дню недели.
+                            padding:
+                                const EdgeInsets.only(top: 8, bottom: 96),
                             itemCount: dayExercises.length,
-                            itemBuilder: (_, i) =>
-                                _exerciseCard(dayExercises[i]),
+                            onReorderStart: (_) =>
+                                HapticFeedback.mediumImpact(),
+                            onReorder: (oldIndex, newIndex) {
+                              if (newIndex > oldIndex) newIndex--;
+                              final item = dayExercises.removeAt(oldIndex);
+                              dayExercises.insert(newIndex, item);
+                              repo.reorderExercisesForDay(
+                                selectedDate.weekday,
+                                dayExercises.map((e) => e.id).toList(),
+                              );
+                              setState(() {});
+                            },
+                            itemBuilder: (_, i) => KeyedSubtree(
+                              key: ValueKey(dayExercises[i].id),
+                              child: _exerciseCard(dayExercises[i]),
+                            ),
                           ),
               ),
             ],
@@ -691,6 +722,12 @@ class _MainScreenState extends State<MainScreen> {
   Widget _daySummary() {
     final note = repo.noteFor(selectedDate);
 
+    // Внесение итога постфактум (правка 21.10.2026): дата с записями —
+    // можно отметить, как прошла тренировка, и сдвинуть веса.
+    final hasSets = repo.people.any(
+        (p) => repo.dayStats(selectedDate, p.id).$1 > 0);
+    final summaryIn = repo.hasSummary(selectedDate);
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 6, 6),
       child: Column(
@@ -704,6 +741,13 @@ class _MainScreenState extends State<MainScreen> {
               const Expanded(
                 child: Text('Итог дня', style: TextStyle(fontSize: 13)),
               ),
+              if (hasSets)
+                TextButton.icon(
+                  onPressed: _enterSummary,
+                  icon: Icon(summaryIn ? Icons.fact_check : Icons.fact_check_outlined,
+                      size: 18),
+                  label: Text(summaryIn ? 'Итог внесён ✓' : 'Внести итог'),
+                ),
               TextButton.icon(
                 onPressed: _editNote,
                 icon: const Icon(Icons.edit_note, size: 18),
@@ -727,6 +771,69 @@ class _MainScreenState extends State<MainScreen> {
         ],
       ),
     );
+  }
+
+  /// Внести итог тренировки за выбранную дату: выбрать участника —
+  /// откроется диалог итога с планом на ЭТУ дату.
+  Future<void> _enterSummary() async {
+    final trained = repo.people
+        .where((p) => repo.dayStats(selectedDate, p.id).$1 > 0)
+        .toList();
+    if (trained.isEmpty) return;
+    Person person = trained.first;
+    if (trained.length > 1) {
+      final picked = await showModalBottomSheet<Person>(
+        context: context,
+        builder: (_) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text('Итог за какого участника?',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              ),
+              for (final p in trained)
+                ListTile(
+                  leading: personAvatar(p, radius: 18),
+                  title: Text(p.name),
+                  onTap: () => Navigator.pop(context, p),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      );
+      if (picked == null || !mounted) return;
+      person = picked;
+    }
+    final profile = repo.trainerProfile(person.id);
+    if (profile == null ||
+        profile.program == null ||
+        profile.startDate == null ||
+        profile.weekdays.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(
+              'Участник ${person.name} без программы тренера — итог со сдвигом весов доступен в разделе «Тренер».')));
+      return;
+    }
+    final planDay = planDayForDate(repo, person, selectedDate);
+    if (planDay == null || !mounted) return;
+    final applied = await showDialog<String>(
+      context: context,
+      builder: (_) => SummaryDialog(
+          person: person,
+          profile: profile,
+          planDay: planDay,
+          tone: repo.trainerTone,
+          date: selectedDate),
+    );
+    if (applied != null && mounted) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(applied)));
+    }
   }
 
   /// Итог дня одного участника: подходы · тоннаж.
@@ -905,6 +1012,20 @@ class _MainScreenState extends State<MainScreen> {
                 ),
               ],
             ),
+            // Круговой режим (правка 21.10.2026): кнопка «Записать круг» —
+            // в шторке все участники по очереди, один круг на всех.
+            if (repo.roundMode) ...[
+              const SizedBox(height: 4),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  onPressed: () => _openRoundSheet(exercise),
+                  icon: const Icon(Icons.groups_outlined, size: 20),
+                  label: Text(
+                      'Круг ${_roundNumber(exercise)} · записать всех'),
+                ),
+              ),
+            ],
             ...repo.people.map((p) => _personRow(exercise, p)),
             ..._videoRows(exercise),
           ],
@@ -956,6 +1077,43 @@ class _MainScreenState extends State<MainScreen> {
         ),
       ),
     );
+  }
+
+  // ---------- Круговой режим (правка 21.10.2026) ----------
+
+  /// Номер текущего круга: сколько полных кругов уже записано всеми
+  /// участниками + 1. Считаем по минимуму подходов у участников.
+  int _roundNumber(Exercise exercise) {
+    if (repo.people.isEmpty) return 1;
+    var minSets = 999;
+    for (final p in repo.people) {
+      final s = repo.sessionFor(selectedDate, exercise.id, p.id);
+      final n = s?.sets.length ?? 0;
+      if (n < minSets) minSets = n;
+    }
+    return minSets + 1;
+  }
+
+  /// Открыть шторку круговой записи.
+  Future<void> _openRoundSheet(Exercise exercise) async {
+    final closed = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => _RoundSheet(
+        exercise: exercise,
+        date: selectedDate,
+        round: _roundNumber(exercise),
+      ),
+    );
+    if (closed == true && mounted) {
+      final line = coachLine(repo.trainerTone, CoachEvent.roundDone);
+      if (line != null) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: coachLineText(context, line),
+            duration: const Duration(seconds: 2)));
+      }
+      setState(() {});
+    }
   }
 
   // ---------- Видео ----------
@@ -1784,12 +1942,18 @@ class _WorkoutSummaryDialog extends StatelessWidget {
 
   /// Отрезки [['18:32','19:28'], ...] — для наглядной строки времени.
   final List<List<String>> segments;
+
+  /// Статистика дня (правка 21.10.2026): подходы и тоннаж по группе.
+  final int daySets;
+  final double dayVolume;
   final String? line;
 
   const _WorkoutSummaryDialog({
     required this.elapsedSec,
     required this.kcalByPerson,
     this.segments = const [],
+    this.daySets = 0,
+    this.dayVolume = 0,
     this.line,
   });
 
@@ -1805,6 +1969,11 @@ class _WorkoutSummaryDialog extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Длительность: ${fmtDuration(elapsedSec)}'),
+          if (daySets > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+                'Подходов за тренировку: $daySets · тоннаж ≈ ${grouped(dayVolume)} кг'),
+          ],
           if (segments.isNotEmpty) ...[
             const SizedBox(height: 4),
             // Наглядно: разрыв между заходами виден и не считается.
@@ -1835,8 +2004,8 @@ class _WorkoutSummaryDialog extends StatelessWidget {
           ],
           const SizedBox(height: 8),
           Text(
-            'Отметить, как прошло и какие веса взять дальше — '
-            'в разделе «Тренер».',
+            'Веса сдвинем по итогу — кнопка «Внести итог» на главном '
+            'экране у «Итога дня» или раздел «Тренер».',
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ],
@@ -1874,5 +2043,237 @@ class TimerSignals {
     try {
       await _ch.invokeMethod('notifyEnd');
     } catch (_) {}
+  }
+}
+
+/// Шторка круговой записи (правка 21.10.2026): один круг на группу —
+/// каждый участник записывает один подход, веса предзаполняются из плана
+/// или журнала, тренер вступает со своими персональными репликами.
+class _RoundSheet extends StatefulWidget {
+  final Exercise exercise;
+  final DateTime date;
+  final int round;
+
+  const _RoundSheet({
+    required this.exercise,
+    required this.date,
+    required this.round,
+  });
+
+  @override
+  State<_RoundSheet> createState() => _RoundSheetState();
+}
+
+class _RoundSheetState extends State<_RoundSheet> {
+  final repo = Repository.instance;
+
+  /// Контроллеры веса и повторов по каждому участнику.
+  final Map<String, TextEditingController> _weights = {};
+  final Map<String, TextEditingController> _reps = {};
+
+  /// Кто уже записал подход в этом круге.
+  final Set<String> _done = {};
+
+  /// Персональная реплика тренера по участнику (одна на круг).
+  final Map<String, String> _pushes = {};
+
+  static const List<String> _pushPool = [
+    'Постарайся!',
+    'Держи технику!',
+    'Жги!',
+    'Работаем чисто!',
+    'Без рывков!',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    for (final p in repo.people) {
+      _weights[p.id] = TextEditingController(text: _prefillWeight(p));
+      _reps[p.id] = TextEditingController(text: _prefillReps(p));
+      _pushes[p.id] =
+          _pushPool[DateTime.now().microsecondsSinceEpoch % _pushPool.length];
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final c in _weights.values) {
+      c.dispose();
+    }
+    for (final c in _reps.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Вес: из плана тренера, иначе последняя запись в журнале.
+  String _prefillWeight(Person p) {
+    final profile = repo.trainerProfile(p.id);
+    final techId = widget.exercise.techId;
+    if (profile != null && techId != null) {
+      final w = planWeight(
+          repo: repo, personId: p.id, profile: profile, techId: techId);
+      if (w != null) return fmtNumber(w);
+    }
+    final last = repo.lastSet(widget.exercise.id, p.id)?.weight;
+    return last == null ? '' : fmtNumber(last);
+  }
+
+  String _prefillReps(Person p) {
+    final last = repo.lastSet(widget.exercise.id, p.id)?.reps;
+    return last == null ? '' : '$last';
+  }
+
+  /// Вступление тренера: по канону Паши — хвост от каталога, персональные
+  /// строки по участникам, финальный призыв.
+  String get _intro {
+    final opener = coachLine(repo.trainerTone, CoachEvent.roundStart) ??
+        'Все делаем ${widget.exercise.name}:';
+    final lines = <String>[opener];
+    for (final p in repo.people) {
+      final w = _weights[p.id]?.text.trim() ?? '';
+      final r = _reps[p.id]?.text.trim() ?? '';
+      final weight = w.isEmpty ? 'свой вес' : '$w кг';
+      final reps = r.isEmpty ? '' : ' × $r';
+      lines.add('${p.name} — $weight$reps. ${_pushes[p.id]}');
+    }
+    lines.add('Поднимаемся быстрее, опускаемся плавно! Всё по кругу.');
+    return lines.join('\n');
+  }
+
+  void _record(Person p) {
+    final reps = int.tryParse(_reps[p.id]!.text.trim());
+    if (reps == null || reps <= 0) return;
+    final weightStr = _weights[p.id]!.text.trim().replaceAll(',', '.');
+    final weight =
+        weightStr.isEmpty ? null : double.tryParse(weightStr);
+    final session = repo.sessionForOrNew(
+        widget.date, widget.exercise.id, p.id);
+    session.sets.add(SetEntry(weight, reps));
+    repo.touchWorkout(widget.date);
+    repo.save();
+    HapticFeedback.mediumImpact();
+    setState(() => _done.add(p.id));
+  }
+
+  bool get _allDone =>
+      repo.people.isNotEmpty && repo.people.every((p) => _done.contains(p.id));
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+            16, 16, 16, 16 + MediaQuery.of(context).viewPadding.bottom),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${widget.exercise.name} · круг ${widget.round}',
+              style: theme.textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 8),
+            // Вступление тренера — персональные реплики.
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                _intro,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                    color: theme.colorScheme.onTertiaryContainer),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final p in repo.people) _personRow(p),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _allDone
+                    ? () => Navigator.pop(context, true)
+                    : null,
+                icon: const Icon(Icons.check_circle_outline),
+                label: Text(_allDone
+                    ? 'Круг записан — закрыть'
+                    : 'Записали всех: ${_done.length} из ${repo.people.length}'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _personRow(Person p) {
+    final recorded = _done.contains(p.id);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          personAvatar(p, radius: 14),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 80,
+            child: Text(p.name,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            flex: 3,
+            child: TextField(
+              controller: _weights[p.id],
+              enabled: !recorded,
+              keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                isDense: true,
+                labelText: 'Вес, кг',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            flex: 2,
+            child: TextField(
+              controller: _reps[p.id],
+              enabled: !recorded,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                isDense: true,
+                labelText: 'Повторы',
+                border: OutlineInputBorder(),
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ),
+          const SizedBox(width: 6),
+          recorded
+              ? const Icon(Icons.check_circle, color: Color(0xFF00E0A4))
+              : IconButton(
+                  tooltip: 'Записать подход',
+                  icon: const Icon(Icons.add_circle_outline),
+                  onPressed: () => _record(p),
+                ),
+        ],
+      ),
+    );
   }
 }

@@ -644,13 +644,45 @@ class _TrainerScreenState extends State<TrainerScreen> {
       Person p, TrainerProfile profile, ProgramDay planDay) {
     return showDialog<String>(
       context: context,
-      builder: (_) => _SummaryDialog(
+      builder: (_) => SummaryDialog(
           person: p,
           profile: profile,
           planDay: planDay,
           tone: repo.trainerTone),
     );
   }
+}
+
+/// План дня участника на ЛЮБУЮ дату (правка 21.10.2026 — для внесения
+/// итогов постфактум). null — анкеты или программы нет.
+///
+/// Считает по числу тренировок, записанных ДО этой даты (как если бы
+/// смотрели на план в тот день).
+ProgramDay? planDayForDate(
+    Repository repo, Person p, DateTime date) {
+  final profile = repo.trainerProfile(p.id);
+  final program = profile == null ? null : programById(profile.program);
+  if (profile == null ||
+      program == null ||
+      profile.startDate == null ||
+      profile.weekdays.isEmpty) {
+    return null;
+  }
+  final dateStr = isoDate(date);
+  final sessionDates = repo.sessions
+      .where((s) =>
+          s.personId == p.id &&
+          s.sets.isNotEmpty &&
+          s.date.compareTo(dateStr) < 0)
+      .map((s) => s.date)
+      .toSet();
+  final doneCount = completedSessionsSince(
+      startDate: profile.startDate!, recordedDates: sessionDates);
+  return todayPlanDay(
+      program: program,
+      weekdays: profile.weekdays,
+      today: date,
+      completedSessions: doneCount);
 }
 
 // ---------------------------------------------------------------------------
@@ -1179,35 +1211,45 @@ class _ProgramSetupScreenState extends State<ProgramSetupScreen> {
 // Итог тренировки: как прошло → прогрессия весов
 // ---------------------------------------------------------------------------
 
-class _SummaryDialog extends StatefulWidget {
+class SummaryDialog extends StatefulWidget {
   final Person person;
   final TrainerProfile profile;
   final ProgramDay planDay;
   final String tone;
 
-  const _SummaryDialog({
+  /// Дата тренировки (правка 21.10.2026): null = сегодня, но можно внести
+  /// итог и постфактум — за любую записанную дату.
+  final DateTime? date;
+
+  const SummaryDialog({
     required this.person,
     required this.profile,
     required this.planDay,
     required this.tone,
+    this.date,
   });
 
+  DateTime get targetDate => date ?? DateTime.now();
+
   @override
-  State<_SummaryDialog> createState() => _SummaryDialogState();
+  State<SummaryDialog> createState() => _SummaryDialogState();
 }
 
-class _SummaryDialogState extends State<_SummaryDialog> {
+class _SummaryDialogState extends State<SummaryDialog> {
   final repo = Repository.instance;
 
   /// Выбор по каждому техId: 'easy' | 'hard' | 'failed'.
-  late final Map<String, String> results = {};
+  final Map<String, String> results = {};
 
-  /// Дефолт по записи в журнале: записано — «тяжело» (держим вес),
-  /// не записано — «не вышло».
+  /// Дефолт: уже внесённый итог за дату → он; иначе записано в журнале —
+  /// «тяжело» (держим вес), не записано — «не вышло».
   String _defaultResult(PlanExercise e) {
+    final saved = repo.summaryFor(widget.targetDate, widget.person.id);
+    if (saved != null && saved[e.techId] != null) return saved[e.techId]!;
     final ex = exerciseByTech(repo, e.techId);
-    final s =
-        ex == null ? null : repo.sessionFor(DateTime.now(), ex.id, widget.person.id);
+    final s = ex == null
+        ? null
+        : repo.sessionFor(widget.targetDate, ex.id, widget.person.id);
     return (s != null && s.sets.isNotEmpty) ? 'hard' : 'failed';
   }
 
@@ -1218,14 +1260,25 @@ class _SummaryDialogState extends State<_SummaryDialog> {
     final weighted = widget.planDay.exercises
         .where((e) => !mainLifts.contains(e.techId))
         .toList();
+    final isToday = isoDate(widget.targetDate) == isoDate(DateTime.now());
 
     return AlertDialog(
-      title: const Text('Как прошла тренировка?'),
+      title: Text(isToday
+          ? 'Как прошла тренировка?'
+          : 'Итог за ${formatDateShortRu(widget.targetDate)}'),
       content: SizedBox(
         width: double.maxFinite,
         child: ListView(
           shrinkWrap: true,
           children: [
+            if (!isToday) ...[
+              Text(
+                'Внесение постфактум: отметьте, как было на самом деле. '
+                'Веса сдвинутся при следующей тренировке.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 8),
+            ],
             if (mainLifts.isNotEmpty)
               Text(
                 'Основные движения 5/3/1 растут на границе цикла — '
@@ -1284,6 +1337,8 @@ class _SummaryDialogState extends State<_SummaryDialog> {
     final changes = <String>[];
     final fails = widget.profile.fails;
     var anyProgress = false;
+    // Итоги, которые реально внесли (для сохранения по дате).
+    final applied = <String, String>{};
     for (final e in widget.planDay.exercises) {
       final program = programById(widget.profile.program);
       if (program != null && program.mainLifts.contains(e.techId)) continue;
@@ -1293,6 +1348,7 @@ class _SummaryDialogState extends State<_SummaryDialog> {
           profile: widget.profile,
           techId: e.techId);
       final r = results[e.techId] ?? _defaultResult(e);
+      applied[e.techId] = r;
       final result = switch (r) {
         'easy' => WorkoutResult.easy,
         'hard' => WorkoutResult.hard,
@@ -1308,6 +1364,8 @@ class _SummaryDialogState extends State<_SummaryDialog> {
       }
     }
     repo.setTrainerProfile(widget.person.id, widget.profile);
+    // Итог запоминаем по дате — можно смотреть и править постфактум.
+    repo.setSummary(widget.targetDate, widget.person.id, applied);
     final phrase = coachLine(
         widget.tone,
         anyProgress ? CoachEvent.planDone : CoachEvent.planPartial);

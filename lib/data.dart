@@ -215,6 +215,8 @@ class Repository {
   static const String _restEnabledKey = 'workout_rest_enabled';
   static const String _restSecondsKey = 'workout_rest_seconds';
   static const String _videoStorageKey = 'workout_video_storage';
+  static const String _recordModeKey = 'workout_record_mode';
+  static const String _groupPasswordKey = 'workout_group_password';
 
   /// 'system' | 'light' | 'dark'
   String _themeName = 'dark';
@@ -231,6 +233,17 @@ class Repository {
   /// Куда сохранять видео: 'gallery' (Галерея) | 'app' (память приложения).
   String _videoStorage = 'gallery';
   String get videoStorage => _videoStorage;
+
+  /// Как записываем подходы (правка 21.10.2026): 'each' (каждый подход
+  /// отдельно) | 'round' (за круг: все участники по очереди — один круг).
+  String _recordMode = 'each';
+  String get recordMode => _recordMode;
+  bool get roundMode => _recordMode == 'round';
+
+  /// Пароль группы для файлов обмена. Хранится отдельно от журнала и в
+  /// экспорт НЕ попадает — передаётся участникам устно.
+  String _groupPassword = '';
+  String get groupPassword => _groupPassword;
 
   final List<Person> people = [];
   final List<Exercise> exercises = [];
@@ -269,6 +282,11 @@ class Repository {
   /// Заметки к тренировке по датам ('yyyy-MM-dd').
   final Map<String, String> notes = {};
 
+  /// Внесённые итоги тренировок (правка 21.10.2026): дата -> personId ->
+  /// techId -> результат ('easy' | 'hard' | 'failed'). Позволяет вносить
+  /// итог постфактум и видеть, за какие даты итог уже внесён.
+  final Map<String, Map<String, Map<String, String>>> summaries = {};
+
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey);
@@ -283,6 +301,20 @@ class Repository {
     _restTimerEnabled = prefs.getBool(_restEnabledKey) ?? true;
     _restSeconds = prefs.getInt(_restSecondsKey) ?? 120;
     _videoStorage = prefs.getString(_videoStorageKey) ?? 'gallery';
+    _recordMode = prefs.getString(_recordModeKey) ?? 'each';
+    _groupPassword = prefs.getString(_groupPasswordKey) ?? '';
+  }
+
+  Future<void> setRecordMode(String mode) async {
+    _recordMode = mode == 'round' ? 'round' : 'each';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_recordModeKey, _recordMode);
+  }
+
+  Future<void> setGroupPassword(String password) async {
+    _groupPassword = password.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_groupPasswordKey, _groupPassword);
   }
 
   Future<void> setThemeName(String value) async {
@@ -518,6 +550,51 @@ class Repository {
     save();
   }
 
+  /// Перетаскивание плиток (правка 21.10.2026): [newOrder] — id упражнений
+  /// одного дня недели в новом порядке. Порядок упражнений других дней не
+  /// меняется.
+  void reorderExercisesForDay(int weekday, List<String> newOrder) {
+    // Сначала собираем объекты (нельзя искать по списку, пока его перезаписываем).
+    final byId = {for (final e in exercises) e.id: e};
+    final ordered = <Exercise>[
+      for (final id in newOrder)
+        if (byId.containsKey(id)) byId[id]!,
+    ];
+    var i = 0;
+    for (var k = 0; k < exercises.length && i < ordered.length; k++) {
+      if (exercises[k].weekdays.contains(weekday) &&
+          ordered.any((e) => e.id == exercises[k].id)) {
+        exercises[k] = ordered[i];
+        i++;
+      }
+    }
+    save();
+  }
+
+  // ---------- Итоги тренировок (постфактум) ----------
+
+  /// Итоги тренировки за дату по участникам (пусто — итог не вносили).
+  Map<String, String>? summaryFor(DateTime date, String personId) =>
+      summaries[isoDate(date)]?[personId];
+
+  /// Есть ли внесённые итоги за дату хотя бы у одного участника.
+  bool hasSummary(DateTime date) => summaries[isoDate(date)]?.isNotEmpty ?? false;
+
+  /// Записать итог тренировки: дата -> personId -> результаты по технике.
+  void setSummary(DateTime date, String personId,
+      Map<String, String> results) {
+    final key = isoDate(date);
+    if (results.isEmpty) {
+      summaries[key]?.remove(personId);
+      if (summaries[key] != null && summaries[key]!.isEmpty) {
+        summaries.remove(key);
+      }
+    } else {
+      (summaries[key] ??= {})[personId] = {...results};
+    }
+    save();
+  }
+
   // ---------- Записи тренировок ----------
 
   Session? sessionFor(DateTime date, String exerciseId, String personId) {
@@ -724,6 +801,7 @@ class Repository {
           'onboarded': _trainerOnboarded,
           'people': trainerProfiles.map((k, v) => MapEntry(k, v.toJson())),
           'workouts': workouts.map((k, v) => MapEntry(k, v.toJson())),
+          'summaries': summaries,
         },
       };
 
@@ -736,6 +814,7 @@ class Repository {
     videos.clear();
     trainerProfiles.clear();
     workouts.clear();
+    summaries.clear();
     for (final p in (root['people'] as List? ?? const [])) {
       people.add(Person.fromJson((p as Map).cast<String, dynamic>()));
     }
@@ -779,6 +858,20 @@ class Repository {
         tw.forEach((k, v) {
           workouts[k.toString()] =
               WorkoutTime.fromJson((v as Map).cast<String, dynamic>());
+        });
+      }
+      final ts = t['summaries'];
+      if (ts is Map) {
+        ts.forEach((date, byPerson) {
+          if (byPerson is! Map) return;
+          final perDate = <String, Map<String, String>>{};
+          byPerson.forEach((personId, results) {
+            if (results is! Map) return;
+            final perPerson = <String, String>{};
+            results.forEach((k, v) => perPerson[k.toString()] = v.toString());
+            perDate[personId.toString()] = perPerson;
+          });
+          summaries[date.toString()] = perDate;
         });
       }
     }

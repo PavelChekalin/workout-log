@@ -141,9 +141,30 @@ class WorkoutPanel extends StatelessWidget {
           Text('Подходов записано сегодня: $setsCount',
               style: theme.textTheme.bodySmall),
           if (trainerLine.isNotEmpty) ...[
-            const SizedBox(height: 4),
-            // Фраза тренера — жёлтая жирная (правка Паши 14.10).
-            coachLineText(context, trainerLine),
+            const SizedBox(height: 8),
+            // Плашка тренера (правка 21.10.2026): раньше была почти
+            // незаметной — теперь отдельный блок с фоном, жёлтая жирная.
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.tertiaryContainer,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.campaign_outlined,
+                      size: 20, color: theme.colorScheme.onTertiaryContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: coachLineText(context, trainerLine,
+                        base: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onTertiaryContainer)),
+                  ),
+                ],
+              ),
+            ),
           ],
         ],
       ),
