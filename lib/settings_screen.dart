@@ -674,7 +674,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// Загрузить копию из файла: определяем метку — история или тренировка.
   Future<void> _importFromFile() async {
-    final res = await FilePicker.pickFiles(
+    final res = await FilePicker.platform.pickFiles(
       type: FileType.any,
       withData: true,
     );
