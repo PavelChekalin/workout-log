@@ -115,6 +115,11 @@ void main() {
 
   testWidgets('программу можно сменить: каталог и выбор другой (правка 20.10)',
       (WidgetTester tester) async {
+    // Карточка плана + программа ниже fold ленивой ListView — даём больше
+    // высоты, чтобы тестовый экран построил нужные карточки.
+    tester.view.physicalSize = const Size(800, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final repo = Repository.instance;
     repo.people.clear();

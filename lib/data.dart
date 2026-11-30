@@ -68,6 +68,31 @@ class Exercise {
       };
 }
 
+/// Набор упражнений (Этап 1, 30.11.2026): имя + состав. Набор назначается
+/// на день недели (расписание) или подменяется на конкретную дату перед
+/// тренировкой. Состав — список id упражнений; порядок показа — общий
+/// список упражнений (как и раньше по дням недели).
+class WorkoutSet {
+  final String id;
+  String name;
+  final List<String> exerciseIds;
+
+  WorkoutSet(
+      {required this.id, required this.name, List<String>? exerciseIds})
+      : exerciseIds = exerciseIds ?? <String>[];
+
+  factory WorkoutSet.fromJson(Map<String, dynamic> j) => WorkoutSet(
+        id: j['id'] as String,
+        name: j['name'] as String,
+        exerciseIds: ((j['ex'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
+      );
+
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'ex': exerciseIds};
+}
+
 /// Один подход. weight — вес в кг (может быть null, если упражнение без веса).
 class SetEntry {
   final double? weight;
@@ -248,6 +273,16 @@ class Repository {
   final List<Person> people = [];
   final List<Exercise> exercises = [];
   final List<Session> sessions = [];
+
+  /// Наборы упражнений (Этап 1).
+  final List<WorkoutSet> workoutSets = [];
+
+  /// Расписание: день недели 1..7 -> id набора.
+  final Map<int, String> schedule = {};
+
+  /// Подмена набора на конкретную дату 'yyyy-MM-dd' -> id набора
+  /// (кнопка «Сменить набор» — расписание не ломается).
+  final Map<String, String> dateSet = {};
 
   /// Записанные видео: только ссылки на файлы.
   final List<VideoNote> videos = [];
@@ -526,28 +561,308 @@ class Repository {
     final e = Exercise(
         id: _uid(), name: name, weekdays: {...weekdays}, techId: techId);
     exercises.add(e);
+    // Старый вызов «упражнение на дни недели»: кладём в наборы дней
+    // (создавая их при необходимости) — главный экран показывает наборы.
+    for (final wd in weekdays) {
+      addExerciseToSet(ensureWeekdaySet(wd), e.id);
+    }
     save();
     return e;
   }
 
-  void updateExercise(Exercise e, String name, Set<int> weekdays,
+  /// Обновить имя/технику. [weekdays] — старая семантика «дни недели»:
+  /// null — дни не трогаем (новый диалог правит наборы через
+  /// [setExerciseSets]); непустое значение переносит упражнение в наборы
+  /// этих дней.
+  void updateExercise(Exercise e, String name, Set<int>? weekdays,
       {String? techId, bool clearTech = false}) {
     e.name = name;
-    e.weekdays
-      ..clear()
-      ..addAll(weekdays);
     if (clearTech) {
       e.techId = null;
     } else if (techId != null) {
       e.techId = techId;
     }
+    if (weekdays != null) {
+      e.weekdays
+        ..clear()
+        ..addAll(weekdays);
+      _syncExerciseWeekdays(e, weekdays);
+    }
     save();
+  }
+
+  /// Привести наборы к дню недели [weekdays]: добавить в наборы этих дней,
+  /// убрать из наборов остальных (если этот набор не назначен ни на один
+  /// день из переданных).
+  void _syncExerciseWeekdays(Exercise e, Set<int> weekdays) {
+    final keep = <String>{};
+    for (final wd in weekdays) {
+      keep.add(ensureWeekdaySet(wd).id);
+    }
+    for (var wd = 1; wd <= 7; wd++) {
+      if (weekdays.contains(wd)) continue;
+      final s = setForWeekday(wd);
+      if (s == null || keep.contains(s.id)) continue;
+      s.exerciseIds.remove(e.id);
+    }
+    for (final wd in weekdays) {
+      final s = setForWeekday(wd)!;
+      if (!s.exerciseIds.contains(e.id)) s.exerciseIds.add(e.id);
+    }
+    _recomputeWeekdays();
   }
 
   void deleteExercise(Exercise e) {
     exercises.remove(e);
     sessions.removeWhere((s) => s.exerciseId == e.id);
+    for (final s in workoutSets) {
+      s.exerciseIds.remove(e.id);
+    }
     save();
+  }
+
+  // ---------- Наборы (Этап 1) ----------
+
+  WorkoutSet? setById(String? id) {
+    if (id == null) return null;
+    for (final s in workoutSets) {
+      if (s.id == id) return s;
+    }
+    return null;
+  }
+
+  /// Набор, назначенный на день недели.
+  WorkoutSet? setForWeekday(int weekday) => setById(schedule[weekday]);
+
+  /// id набора для даты: подмена на дату, иначе расписание дня недели.
+  String? setIdForDate(DateTime date) =>
+      dateSet[isoDate(date)] ?? schedule[date.weekday];
+
+  /// Набор для даты (null — не назначен).
+  WorkoutSet? setForDate(DateTime date) => setById(setIdForDate(date));
+
+  WorkoutSet createSet(String name, {List<String>? exerciseIds}) {
+    final trimmed = name.trim();
+    final s = WorkoutSet(
+        id: _uid(),
+        name: trimmed.isEmpty ? 'Набор' : trimmed,
+        exerciseIds: [...?exerciseIds]);
+    workoutSets.add(s);
+    save();
+    return s;
+  }
+
+  void renameSet(WorkoutSet s, String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    s.name = trimmed;
+    save();
+  }
+
+  /// Удалить набор: расписание и подмены чистятся, упражнения остаются
+  /// в журнале (просто перестают показываться на эти дни).
+  void deleteSet(WorkoutSet s) {
+    workoutSets.remove(s);
+    schedule.removeWhere((_, id) => id == s.id);
+    dateSet.removeWhere((_, id) => id == s.id);
+    _recomputeWeekdays();
+    save();
+  }
+
+  /// Набор дня: подхватить существующий или создать «Пн»...«Вс».
+  WorkoutSet ensureWeekdaySet(int weekday) {
+    final existing = setForWeekday(weekday);
+    if (existing != null) return existing;
+    final s = WorkoutSet(id: _uid(), name: weekdaysShort[weekday - 1]);
+    workoutSets.add(s);
+    schedule[weekday] = s.id;
+    return s;
+  }
+
+  /// Положить упражнение в набор (если его ещё нет).
+  void addExerciseToSet(WorkoutSet s, String exerciseId) {
+    if (s.exerciseIds.contains(exerciseId)) return;
+    s.exerciseIds.add(exerciseId);
+    _recomputeWeekdays();
+    save();
+  }
+
+  /// Убрать упражнение из набора.
+  void removeExerciseFromSet(WorkoutSet s, String exerciseId) {
+    if (!s.exerciseIds.remove(exerciseId)) return;
+    _recomputeWeekdays();
+    save();
+  }
+
+  /// Сменить состав упражнения по наборам: убрать из всех, кроме [setIds],
+  /// добавить в указанные. Дни недели пересчитываются.
+  void setExerciseSets(Exercise e, Set<String> setIds) {
+    var changed = false;
+    for (final s in workoutSets) {
+      final want = setIds.contains(s.id);
+      final has = s.exerciseIds.contains(e.id);
+      if (want && !has) {
+        s.exerciseIds.add(e.id);
+        changed = true;
+      }
+      if (!want && has) {
+        s.exerciseIds.remove(e.id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _recomputeWeekdays();
+    save();
+  }
+
+  /// Дни недели, на которые назначен хотя бы один набор с упражнением.
+  Set<int> weekdaysOf(Exercise e) {
+    final out = <int>{};
+    schedule.forEach((wd, setId) {
+      final s = setById(setId);
+      if (s != null && s.exerciseIds.contains(e.id)) out.add(wd);
+    });
+    return out;
+  }
+
+  /// Legacy-поле weekdays — проекция расписания (для совместимости JSON
+  /// и старых файлов обмена). Источник истины — наборы + расписание.
+  void _recomputeWeekdays() {
+    for (final e in exercises) {
+      e.weekdays
+        ..clear()
+        ..addAll(weekdaysOf(e));
+    }
+  }
+
+  /// Упражнения для даты: состав набора дня (подмена ?? расписание).
+  /// Если наборов в приложении нет вообще — старая логика по дням недели
+  /// (данные до миграции).
+  List<Exercise> exercisesForDate(DateTime date) {
+    final setId = setIdForDate(date);
+    if (setId != null) {
+      final s = setById(setId);
+      if (s == null) return const [];
+      final byId = {for (final e in exercises) e.id: e};
+      return [
+        for (final id in s.exerciseIds)
+          if (byId[id] != null) byId[id]!,
+      ];
+    }
+    if (workoutSets.isEmpty) {
+      return exercises
+          .where((e) => e.weekdays.contains(date.weekday))
+          .toList();
+    }
+    return const [];
+  }
+
+  /// Назначить/убрать набор на день недели (расписание).
+  void assignWeekdaySet(int weekday, String? setId) {
+    if (setId == null) {
+      schedule.remove(weekday);
+    } else {
+      schedule[weekday] = setId;
+    }
+    _recomputeWeekdays();
+    save();
+  }
+
+  /// Подмена набора на дату (null — вернуться к расписанию).
+  void assignDateSet(DateTime date, String? setId) {
+    final key = isoDate(date);
+    if (setId == null) {
+      dateSet.remove(key);
+    } else {
+      dateSet[key] = setId;
+    }
+    save();
+  }
+
+  /// Порядок упражнений набора = порядок общего списка: переставить
+  /// позиции [newOrder] среди упражнений набора.
+  void reorderExercisesInSet(WorkoutSet s, List<String> newOrder) {
+    final byId = {for (final e in exercises) e.id: e};
+    final inSet = s.exerciseIds.toSet();
+    final ordered = <Exercise>[
+      for (final id in newOrder)
+        if (inSet.contains(id) && byId.containsKey(id)) byId[id]!,
+    ];
+    if (ordered.length != inSet.length) return; // неполный список — не трогаем
+    var i = 0;
+    for (var k = 0; k < exercises.length && i < ordered.length; k++) {
+      if (inSet.contains(exercises[k].id)) {
+        exercises[k] = ordered[i];
+        i++;
+      }
+    }
+    save();
+  }
+
+  /// Кандидат для предложения перед «Начать» (Этап 1): набор недельной
+  /// давности (если в тот день были записи), иначе последняя тренировка,
+  /// иначе расписание на сегодня. Второй элемент — дата-источник
+  /// (null = расписание на сегодня).
+  (WorkoutSet?, DateTime?) suggestedSetBeforeStart(DateTime today) {
+    final weekAgo = today.subtract(const Duration(days: 7));
+    if (_hasRecords(weekAgo)) {
+      final s = setForDate(weekAgo);
+      if (s != null) return (s, weekAgo);
+    }
+    DateTime? last;
+    final todayKey = isoDate(today);
+    for (final key in recordedDates()) {
+      if (key.compareTo(todayKey) >= 0) continue;
+      if (last == null || key.compareTo(isoDate(last)) > 0) {
+        final parsed = DateTime.tryParse(key);
+        if (parsed != null) last = DateTime(parsed.year, parsed.month, parsed.day);
+      }
+    }
+    if (last != null) {
+      final s = setForDate(last);
+      if (s != null) return (s, last);
+    }
+    return (setForDate(today), null);
+  }
+
+  /// Были ли записи за дату (подходы, тренировка, заметка, видео).
+  bool _hasRecords(DateTime date) {
+    final key = isoDate(date);
+    if (workouts.containsKey(key)) return true;
+    for (final s in sessions) {
+      if (s.date == key && s.sets.isNotEmpty) return true;
+    }
+    if (notes.containsKey(key)) return true;
+    for (final v in videos) {
+      if (v.date == key) return true;
+    }
+    return false;
+  }
+
+  /// Перенос старых галочек дней в наборы: для каждого дня, где есть
+  /// упражнения, — набор «Пн»...«Вс» на этот день. Одинаковые составы
+  /// склеиваются в один набор на несколько дней (Пн=Ср=Пт — один «Пн»).
+  /// Записи тренировок привязаны к упражнениям и не трогаются.
+  void _migrateWeekdaysToSets() {
+    final bySignature = <String, WorkoutSet>{};
+    for (var wd = 1; wd <= 7; wd++) {
+      final ids = <String>[];
+      for (final e in exercises) {
+        if (e.weekdays.contains(wd)) ids.add(e.id);
+      }
+      if (ids.isEmpty) continue;
+      final sig = ids.join(',');
+      final same = bySignature[sig];
+      if (same != null) {
+        schedule[wd] = same.id;
+        continue;
+      }
+      final s = WorkoutSet(
+          id: _uid(), name: weekdaysShort[wd - 1], exerciseIds: ids);
+      workoutSets.add(s);
+      schedule[wd] = s.id;
+      bySignature[sig] = s;
+    }
   }
 
   /// Перетаскивание плиток (правка 21.10.2026): [newOrder] — id упражнений
@@ -795,6 +1110,11 @@ class Repository {
         'sessions': sessions.map((e) => e.toJson()).toList(),
         'notes': notes,
         'videos': videos.map((e) => e.toJson()).toList(),
+        'sets': workoutSets.map((e) => e.toJson()).toList(),
+        'schedule': {
+          for (final e in schedule.entries) e.key.toString(): e.value,
+        },
+        'dateSets': dateSet,
         'trainer': {
           'tone': _trainerTone,
           'reminders': {'on': _remindersOn, 'time': _remindersTime},
@@ -815,11 +1135,39 @@ class Repository {
     trainerProfiles.clear();
     workouts.clear();
     summaries.clear();
+    workoutSets.clear();
+    schedule.clear();
+    dateSet.clear();
     for (final p in (root['people'] as List? ?? const [])) {
       people.add(Person.fromJson((p as Map).cast<String, dynamic>()));
     }
     for (final e in (root['exercises'] as List? ?? const [])) {
       exercises.add(Exercise.fromJson((e as Map).cast<String, dynamic>()));
+    }
+    // Наборы (Этап 1). Старый файл без блока sets — мигрируем дни недели
+    // в наборы «Пн»...«Вс» (записи тренировок не трогаем).
+    final setsRaw = root['sets'];
+    if (setsRaw == null) {
+      _migrateWeekdaysToSets();
+    } else {
+      for (final s in (setsRaw as List)) {
+        workoutSets
+            .add(WorkoutSet.fromJson((s as Map).cast<String, dynamic>()));
+      }
+      final sc = root['schedule'];
+      if (sc is Map) {
+        sc.forEach((k, v) {
+          final wd = int.tryParse(k.toString());
+          if (wd != null && wd >= 1 && wd <= 7) schedule[wd] = v.toString();
+        });
+      }
+      final ds = root['dateSets'];
+      if (ds is Map) {
+        ds.forEach((k, v) => dateSet[k.toString()] = v.toString());
+      }
+      // Битые ссылки (набор удалён или файл правили руками) — убрать.
+      schedule.removeWhere((_, id) => setById(id) == null);
+      dateSet.removeWhere((_, id) => setById(id) == null);
     }
     for (final s in (root['sessions'] as List? ?? const [])) {
       sessions.add(Session.fromJson((s as Map).cast<String, dynamic>()));
@@ -875,5 +1223,7 @@ class Repository {
         });
       }
     }
+    // Дни недели — проекция расписания (после миграции/чтения наборов).
+    _recomputeWeekdays();
   }
 }

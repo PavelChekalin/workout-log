@@ -11,6 +11,7 @@ import 'kcal.dart';
 import 'onboarding_screen.dart';
 import 'programs.dart';
 import 'settings_screen.dart';
+import 'sets_screen.dart';
 import 'stats_screen.dart';
 import 'trainer_apply.dart';
 import 'trial.dart';
@@ -251,8 +252,53 @@ class _MainScreenState extends State<MainScreen> {
   /// Фраза-напутствие: одна на тренировку (выбирается при старте).
   String? _startLine;
 
-  void _startWorkout() {
-    repo.startWorkout(DateTime.now());
+  void _startWorkout() async {
+    final now = DateTime.now();
+    // Предложение последнего набора (Этап 1): если выбор на сегодня ещё
+    // не делали, а неделю назад/в последней тренировке был другой набор —
+    // спрашиваем перед стартом.
+    if (!repo.dateSet.containsKey(isoDate(now))) {
+      final (sug, sugDate) = repo.suggestedSetBeforeStart(now);
+      final current = repo.setForDate(now);
+      if (sug != null && sugDate != null && sug.id != current?.id) {
+        final action = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Последний раз — «${sug.name}»'),
+            content: Text(
+                '${formatDateShortRu(sugDate)} был набор «${sug.name}». '
+                'Начать его?'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'other'),
+                  child: const Text('Выбрать другой')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(ctx, 'go'),
+                  child: Text('Начать «${sug.name}»')),
+            ],
+          ),
+        );
+        if (action == 'go') {
+          repo.assignDateSet(now, sug.id);
+        } else if (action == 'other') {
+          final ok = await _pickSetForDate(now);
+          if (!ok) return; // не выбрали — тренировку не начинаем
+        } else {
+          return; // отменили диалог — не начинаем
+        }
+      }
+    }
+    if (!mounted) return;
+    _beginWorkout();
+  }
+
+  void _beginWorkout() {
+    final now = DateTime.now();
+    // Зафиксировать, каким набором тренировались — для предложения
+    // «неделю назад» в другой день.
+    final eff = repo.setForDate(now);
+    if (eff != null) repo.assignDateSet(now, eff.id);
+    repo.startWorkout(now);
     _lastSetAt = null; // до первого подхода — пауза, так честнее
     _ensureWorkoutTicker();
     _startLine = coachLine(repo.trainerTone, CoachEvent.start);
@@ -451,9 +497,8 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final dayExercises = repo.exercises
-        .where((e) => e.weekdays.contains(selectedDate.weekday))
-        .toList();
+    // Упражнения дня — состав набора (подмена на дату ?? расписание).
+    final dayExercises = repo.exercisesForDate(selectedDate);
 
     return Scaffold(
       appBar: AppBar(
@@ -466,6 +511,15 @@ class _MainScreenState extends State<MainScreen> {
             onPressed: () async {
               await Navigator.push(context,
                   MaterialPageRoute(builder: (_) => const TrainerScreen()));
+              _refresh();
+            },
+          ),
+          IconButton(
+            tooltip: 'Наборы',
+            icon: const Icon(Icons.format_list_bulleted),
+            onPressed: () async {
+              await Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const SetsScreen()));
               _refresh();
             },
           ),
@@ -503,6 +557,7 @@ class _MainScreenState extends State<MainScreen> {
                 _workoutSection(),
               ],
               _daySummary(),
+              _setBar(),
               const Divider(height: 1),
               Expanded(
                 child: repo.people.isEmpty
@@ -522,10 +577,16 @@ class _MainScreenState extends State<MainScreen> {
                               if (newIndex > oldIndex) newIndex--;
                               final item = dayExercises.removeAt(oldIndex);
                               dayExercises.insert(newIndex, item);
-                              repo.reorderExercisesForDay(
-                                selectedDate.weekday,
-                                dayExercises.map((e) => e.id).toList(),
-                              );
+                              final set = repo.setForDate(selectedDate);
+                              if (set != null) {
+                                repo.reorderExercisesInSet(
+                                    set, dayExercises.map((e) => e.id).toList());
+                              } else {
+                                repo.reorderExercisesForDay(
+                                  selectedDate.weekday,
+                                  dayExercises.map((e) => e.id).toList(),
+                                );
+                              }
                               setState(() {});
                             },
                             itemBuilder: (_, i) => KeyedSubtree(
@@ -550,6 +611,100 @@ class _MainScreenState extends State<MainScreen> {
 
   bool get _selectedDateIsToday =>
       isoDate(selectedDate) == isoDate(DateTime.now());
+
+  /// Полоса набора дня (Этап 1): какой набор показывается и кнопка
+  /// «Сменить» — подмена на дату, расписание не ломается.
+  Widget _setBar() {
+    if (repo.workoutSets.isEmpty) return const SizedBox.shrink();
+    final current = repo.setForDate(selectedDate);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 4, 0),
+      child: Row(
+        children: [
+          Icon(Icons.format_list_bulleted,
+              size: 18,
+              color: current == null ? _cs.onSurfaceVariant : _cs.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              current == null
+                  ? 'На ${weekdayNameRuAcc(selectedDate.weekday)} набор не назначен'
+                  : 'Набор: ${current.name}',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: current == null ? _cs.onSurfaceVariant : null,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () => _pickSetForDate(selectedDate),
+            child: Text(current == null ? 'Выбрать' : 'Сменить'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Лист выбора набора на дату (подмена или возврат к расписанию).
+  /// true — выбрали (подмена поставлена или убрана «по расписанию»).
+  Future<bool> _pickSetForDate(DateTime date) async {
+    final currentId = repo.setIdForDate(date);
+    var openSets = false;
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Text(
+                'Набор на ${formatDateShortRu(date)}',
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final s in repo.workoutSets)
+              RadioListTile<String>(
+                value: s.id,
+                groupValue: currentId,
+                title: Text(s.name),
+                subtitle: Text('упражнений: ${s.exerciseIds.length}'),
+                onChanged: (v) => Navigator.pop(ctx, v),
+              ),
+            if (currentId != null)
+              ListTile(
+                leading: const Icon(Icons.event_busy),
+                title: const Text('По расписанию'),
+                subtitle: const Text('Убрать подмену на эту дату'),
+                onTap: () => Navigator.pop(ctx, ''),
+              ),
+            ListTile(
+              leading: const Icon(Icons.format_list_bulleted),
+              title: const Text('Все наборы…'),
+              onTap: () {
+                openSets = true;
+                Navigator.pop(ctx);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    if (openSets) {
+      if (!mounted) return false;
+      await Navigator.push(
+          context, MaterialPageRoute(builder: (_) => const SetsScreen()));
+      if (mounted) setState(() {});
+      return false;
+    }
+    if (picked == null) return false;
+    repo.assignDateSet(date, picked.isEmpty ? null : picked);
+    if (mounted) setState(() {});
+    return true;
+  }
 
   /// Кнопка «Начать/Продолжить тренировку» или панель идущей тренировки.
   Widget _workoutSection() {
@@ -922,6 +1077,7 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Widget _emptyExercises() {
+    final set = repo.setForDate(selectedDate);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -931,15 +1087,28 @@ class _MainScreenState extends State<MainScreen> {
             Icon(Icons.fitness_center, size: 56, color: _cs.onSurfaceVariant),
             const SizedBox(height: 12),
             Text(
-              'На ${weekdayNameRuAcc(selectedDate.weekday)} упражнений нет',
+              set == null
+                  ? 'На ${weekdayNameRuAcc(selectedDate.weekday)} набор не назначен'
+                  : 'В наборе «${set.name}» упражнений нет',
               textAlign: TextAlign.center,
               style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
             Text(
-              'Нажмите «Упражнение» внизу и отметьте, в какие дни недели оно делается.',
+              'Нажмите «Упражнение» внизу, чтобы добавить, '
+              'или откройте «Наборы» — расписание и готовые наборы.',
               textAlign: TextAlign.center,
               style: TextStyle(color: _cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.tonalIcon(
+              onPressed: () async {
+                await Navigator.push(context,
+                    MaterialPageRoute(builder: (_) => const SetsScreen()));
+                _refresh();
+              },
+              icon: const Icon(Icons.format_list_bulleted),
+              label: const Text('Наборы'),
             ),
           ],
         ),
@@ -1334,7 +1503,7 @@ class _MainScreenState extends State<MainScreen> {
   }
 
   Future<void> _editExercise(Exercise? exercise) async {
-    final res = await showDialog<(String, Set<int>, String?, bool)>(
+    final res = await showDialog<(String, Set<String>, String?, bool)>(
       context: context,
       builder: (_) => _ExerciseDialog(
         exercise: exercise,
@@ -1342,12 +1511,14 @@ class _MainScreenState extends State<MainScreen> {
       ),
     );
     if (res == null) return;
-    final (name, days, techId, clearTech) = res;
+    final (name, setIds, techId, clearTech) = res;
     if (exercise == null) {
-      repo.addExercise(name, days, techId: techId);
+      final e = repo.addExercise(name, const {}, techId: techId);
+      repo.setExerciseSets(e, setIds);
     } else {
-      repo.updateExercise(exercise, name, days,
+      repo.updateExercise(exercise, name, null,
           techId: techId, clearTech: clearTech);
+      repo.setExerciseSets(exercise, setIds);
     }
     setState(() {});
   }
@@ -1661,7 +1832,8 @@ class _SetsDialogState extends State<_SetsDialog> {
   }
 }
 
-/// Диалог создания/редактирования упражнения с выбором дней недели.
+/// Диалог создания/редактирования упражнения: имя, техника и наборы, в
+/// которые входит упражнение (Этап 1 — вместо дней недели).
 class _ExerciseDialog extends StatefulWidget {
   final Exercise? exercise;
   final int defaultDay;
@@ -1674,7 +1846,7 @@ class _ExerciseDialog extends StatefulWidget {
 
 class _ExerciseDialogState extends State<_ExerciseDialog> {
   late final TextEditingController _name;
-  late final Set<int> _days;
+  late final Set<String> _setIds;
   String? _techId;
   bool _techCleared = false;
 
@@ -1682,9 +1854,17 @@ class _ExerciseDialogState extends State<_ExerciseDialog> {
   void initState() {
     super.initState();
     _name = TextEditingController(text: widget.exercise?.name ?? '');
-    _days = widget.exercise == null
-        ? {widget.defaultDay}
-        : {...widget.exercise!.weekdays};
+    final repo = Repository.instance;
+    if (widget.exercise == null) {
+      // Новое упражнение: по умолчанию — набор дня, куда оно попадёт.
+      final s = repo.setForWeekday(widget.defaultDay);
+      _setIds = {if (s != null) s.id};
+    } else {
+      _setIds = {
+        for (final s in repo.workoutSets)
+          if (s.exerciseIds.contains(widget.exercise!.id)) s.id,
+      };
+    }
     _techId = widget.exercise?.techId;
     _name.addListener(() => setState(() {}));
   }
@@ -1828,26 +2008,39 @@ class _ExerciseDialogState extends State<_ExerciseDialog> {
               ),
             ],
             const SizedBox(height: 16),
-            const Text('Дни недели:'),
+            const Text('Наборы:'),
             const SizedBox(height: 6),
             Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: List.generate(7, (i) {
-                final day = i + 1;
-                return FilterChip(
-                  label: Text(weekdaysShort[day - 1]),
-                  selected: _days.contains(day),
-                  onSelected: (on) => setState(() {
-                    if (on) {
-                      _days.add(day);
-                    } else {
-                      _days.remove(day);
-                    }
-                  }),
-                );
-              }),
+              children: [
+                for (final s in Repository.instance.workoutSets)
+                  FilterChip(
+                    label: Text(s.name),
+                    selected: _setIds.contains(s.id),
+                    onSelected: (on) => setState(() {
+                      if (on) {
+                        _setIds.add(s.id);
+                      } else {
+                        _setIds.remove(s.id);
+                      }
+                    }),
+                  ),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 16),
+                  label: const Text('Новый набор'),
+                  onPressed: _createSet,
+                ),
+              ],
             ),
+            if (Repository.instance.workoutSets.isEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Набор — это группа упражнений на день (например «Спина»). '
+                'Создайте первый.',
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
+            ],
           ],
         ),
       ),
@@ -1857,13 +2050,45 @@ class _ExerciseDialogState extends State<_ExerciseDialog> {
         FilledButton(
           onPressed: () {
             final name = _name.text.trim();
-            if (name.isEmpty || _days.isEmpty) return;
-            Navigator.pop(context, (name, {..._days}, _techId, _techCleared));
+            if (name.isEmpty || _setIds.isEmpty) return;
+            Navigator.pop(context, (name, {..._setIds}, _techId, _techCleared));
           },
           child: const Text('Сохранить'),
         ),
       ],
     );
+  }
+
+  /// Быстрое создание набора прямо из диалога упражнения.
+  Future<void> _createSet() async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Новый набор'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            labelText: 'Название',
+            hintText: 'Например: Спина',
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text),
+              child: const Text('Создать')),
+        ],
+      ),
+    );
+    controller.dispose();
+    final trimmed = name?.trim();
+    if (trimmed == null || trimmed.isEmpty || !mounted) return;
+    final s = Repository.instance.createSet(trimmed);
+    setState(() => _setIds.add(s.id));
   }
 }
 

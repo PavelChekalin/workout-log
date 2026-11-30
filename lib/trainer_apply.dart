@@ -92,11 +92,14 @@ List<Exercise> assignProgram({
 
   final created = <Exercise>[];
   for (final entry in binding.entries) {
+    // Упражнения дня попадают в набор дня (создаём «Пн»...«Вс», если
+    // расписания на день нет) — главный экран показывает наборы.
+    final daySet = repo.ensureWeekdaySet(entry.key);
     for (final planEx in entry.value) {
       final isNew = exerciseByTech(repo, planEx.techId) == null;
       final ex = ensureExercise(planEx.techId);
       if (isNew) created.add(ex);
-      ex.weekdays.add(entry.key);
+      repo.addExerciseToSet(daySet, ex.id);
     }
   }
   repo.save();
