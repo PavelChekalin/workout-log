@@ -13,6 +13,7 @@ import 'coach_lines.dart';
 import 'data.dart';
 import 'programs.dart';
 import 'reminders.dart';
+import 'sets_screen.dart';
 import 'trainer_apply.dart';
 import 'trainer_data.dart';
 import 'trainer_logic.dart';
@@ -390,6 +391,29 @@ class _TrainerScreenState extends State<TrainerScreen> {
                       '${planDay.title}',
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (trainingToday && repo.workoutSets.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Icon(Icons.format_list_bulleted,
+                      size: 16, color: Theme.of(context).colorScheme.primary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'Набор: ${repo.setForDate(today)?.name ?? 'не назначен'}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      await showSetPickerSheet(context, today);
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('Сменить'),
+                  ),
+                ],
+              ),
+            ],
             if (_daysSinceLastSession(p) >= 7) ...[
               const SizedBox(height: 4),
               _coachLineText(_lineOnce(CoachEvent.skipWeek)),

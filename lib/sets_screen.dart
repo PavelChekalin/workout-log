@@ -17,6 +17,46 @@ import 'catalog.dart';
 import 'data.dart';
 import 'trainer_apply.dart';
 
+/// Общий лист выбора набора на дату: «Сменить набор» на главном и в Тренере.
+/// Возвращает true, если выбор изменился.
+Future<bool> showSetPickerSheet(BuildContext context, DateTime date) async {
+  final repo = Repository.instance;
+  final current = repo.setIdForDate(date);
+  final picked = await showModalBottomSheet<String>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Text('Набор на ${formatDateShortRu(date)}',
+                style:
+                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          ),
+          for (final s in repo.workoutSets)
+            RadioListTile<String>(
+              value: s.id,
+              groupValue: current,
+              title: Text(s.name),
+              subtitle: Text('упражнений: ${s.exerciseIds.length}'),
+              onChanged: (v) => Navigator.pop(ctx, v),
+            ),
+          RadioListTile<String>(
+            value: '',
+            groupValue: current ?? '',
+            title: const Text('Без набора'),
+            onChanged: (v) => Navigator.pop(ctx, v),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (picked == null) return false;
+  repo.assignDateSet(date, picked.isEmpty ? null : picked);
+  return true;
+}
+
 /// Готовые наборы: имя -> ключи техники из каталога (все 25 упражнений).
 const Map<String, List<String>> kReadySets = {
   'Спина': ['row_barbell', 'pulldown', 'row_cable', 'pullup', 'hyperext'],

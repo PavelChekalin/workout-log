@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import 'data.dart';
 import 'ui.dart';
 
-/// Статистика по упражнению:
+/// Статистика (Этап 2): можно смотреть по одному упражнению или по набору.
 /// 1) сверху — по каждому участнику: эта неделя, прошлая, рекорд за всё время;
-/// 2) ниже — история по датам (новые сверху).
+/// 2) ниже — история по датам (новые сверху) и график лучшего веса.
 class StatsScreen extends StatefulWidget {
   final String? initialExerciseId;
   const StatsScreen({super.key, this.initialExerciseId});
@@ -16,7 +16,19 @@ class StatsScreen extends StatefulWidget {
 
 class _StatsScreenState extends State<StatsScreen> {
   final repo = Repository.instance;
+
+  /// false — одно упражнение, true — все упражнения выбранного набора.
+  bool bySet = false;
   String? selectedId;
+  String? selectedSetId;
+
+  /// id упражнений, по которым считаем статистику.
+  Set<String> get ids {
+    if (bySet) {
+      return repo.setById(selectedSetId)?.exerciseIds.toSet() ?? <String>{};
+    }
+    return selectedId == null ? <String>{} : {selectedId!};
+  }
 
   @override
   void initState() {
@@ -26,47 +38,67 @@ class _StatsScreenState extends State<StatsScreen> {
               repo.exercises.any((e) => e.id == widget.initialExerciseId)
           ? widget.initialExerciseId
           : repo.exercises.first.id;
+      // Если пришли с упражнения — откроем набор, в который оно входит.
+      if (repo.workoutSets.isNotEmpty) {
+        final own = repo.workoutSets.where(
+            (s) => s.exerciseIds.contains(selectedId));
+        selectedSetId = own.isNotEmpty ? own.first.id : repo.workoutSets.first.id;
+      }
+    } else if (repo.workoutSets.isNotEmpty) {
+      bySet = true;
+      selectedSetId = repo.workoutSets.first.id;
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final nothing = repo.exercises.isEmpty && repo.workoutSets.isEmpty;
     return Scaffold(
       appBar: AppBar(title: const Text('Статистика')),
-      body: repo.exercises.isEmpty
+      body: nothing
           ? const Center(
               child: Padding(
                 padding: EdgeInsets.all(24),
-                child: Text(
-                  'Сначала добавьте упражнения на главном экране.',
-                  textAlign: TextAlign.center,
-                ),
+                child: Text('Сначала добавьте упражнения или наборы.',
+                    textAlign: TextAlign.center),
               ),
             )
           : ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Text('Упражнение:',
+                Text('Показывать:',
                     style: Theme.of(context).textTheme.bodySmall),
                 const SizedBox(height: 4),
-                DropdownButton<String>(
-                  value: selectedId,
+                DropdownButton<bool>(
+                  value: bySet,
                   isExpanded: true,
-                  items: repo.exercises
-                      .map((e) => DropdownMenuItem(value: e.id, child: Text(e.name)))
-                      .toList(),
-                  onChanged: (v) => setState(() => selectedId = v),
+                  items: const [
+                    DropdownMenuItem(value: false, child: Text('Упражнение')),
+                    DropdownMenuItem(value: true, child: Text('Набор')),
+                  ],
+                  onChanged: (v) => setState(() => bySet = v ?? false),
                 ),
-                const SizedBox(height: 16),
-                if (repo.people.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 24),
-                    child: Text('Нет участников — добавьте их на главном экране.',
-                        textAlign: TextAlign.center),
+                const SizedBox(height: 8),
+                _selectionDropdown(),
+                if (ids.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Text(
+                      bySet ? 'В этом наборе упражнений нет.' : 'Выберите упражнение.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Theme.of(context).disabledColor),
+                    ),
                   )
-                else
-                  ...repo.people.map(_personCard),
-                if (repo.people.isNotEmpty) ...[
+                else ...[
+                  const SizedBox(height: 16),
+                  if (repo.people.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Text('Нет участников — добавьте их в Настройках.',
+                          textAlign: TextAlign.center),
+                    )
+                  else
+                    ...repo.people.map(_personCard),
                   const SizedBox(height: 8),
                   Text('Прогресс — лучший вес',
                       style: Theme.of(context)
@@ -75,30 +107,63 @@ class _StatsScreenState extends State<StatsScreen> {
                           ?.copyWith(fontWeight: FontWeight.bold)),
                   const SizedBox(height: 8),
                   _progressSection(),
+                  const SizedBox(height: 24),
+                  Text('История',
+                      style: Theme.of(context)
+                          .textTheme
+                          .titleMedium
+                          ?.copyWith(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  ..._history(),
                 ],
-                const SizedBox(height: 24),
-                Text('История',
-                    style: Theme.of(context)
-                        .textTheme
-                        .titleMedium
-                        ?.copyWith(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                ..._history(),
               ],
             ),
     );
   }
 
-  Widget _personCard(Person person) {
-    final exerciseId = selectedId;
-    if (exerciseId == null) return const SizedBox.shrink();
+  /// Выпадающий список: набор или упражнение в зависимости от режима.
+  Widget _selectionDropdown() {
+    if (bySet) {
+      if (repo.workoutSets.isEmpty) {
+        return const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Text('Наборов пока нет — создайте их в «Наборах».'),
+        );
+      }
+      return DropdownButton<String>(
+        value: repo.setById(selectedSetId) == null
+            ? repo.workoutSets.first.id
+            : selectedSetId,
+        isExpanded: true,
+        items: repo.workoutSets
+            .map((s) => DropdownMenuItem(value: s.id, child: Text(s.name)))
+            .toList(),
+        onChanged: (v) => setState(() => selectedSetId = v),
+      );
+    }
+    if (repo.exercises.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 12),
+        child: Text('Упражнений пока нет — добавьте на главном экране.'),
+      );
+    }
+    return DropdownButton<String>(
+      value: selectedId,
+      isExpanded: true,
+      items: repo.exercises
+          .map((e) => DropdownMenuItem(value: e.id, child: Text(e.name)))
+          .toList(),
+      onChanged: (v) => setState(() => selectedId = v),
+    );
+  }
 
+  Widget _personCard(Person person) {
     final thisStart = weekStart(DateTime.now());
     final lastStart = thisStart.subtract(const Duration(days: 7));
 
-    final thisWeek = _setsInWeek(exerciseId, person.id, thisStart);
-    final lastWeek = _setsInWeek(exerciseId, person.id, lastStart);
-    final record = repo.personalRecord(exerciseId, person.id);
+    final thisWeek = _setsInWeek(ids, person.id, thisStart);
+    final lastWeek = _setsInWeek(ids, person.id, lastStart);
+    final record = _bestRecord(ids, person.id);
     final color = personColor(person.id);
 
     return Card(
@@ -123,15 +188,9 @@ class _StatsScreenState extends State<StatsScreen> {
             const SizedBox(height: 12),
             Row(
               children: [
-                Expanded(
-                  child: _statCell('Эта неделя', thisWeek, color),
-                ),
-                Expanded(
-                  child: _statCell('Прошлая', lastWeek, color),
-                ),
-                Expanded(
-                  child: _recordCell(record, color),
-                ),
+                Expanded(child: _statCell('Эта неделя', thisWeek, color)),
+                Expanded(child: _statCell('Прошлая', lastWeek, color)),
+                Expanded(child: _recordCell(record, color)),
               ],
             ),
           ],
@@ -197,11 +256,8 @@ class _StatsScreenState extends State<StatsScreen> {
   }
 
   List<Widget> _history() {
-    final exerciseId = selectedId;
-    if (exerciseId == null) return const [];
-
     final list = repo.sessions
-        .where((s) => s.exerciseId == exerciseId && s.sets.isNotEmpty)
+        .where((s) => ids.contains(s.exerciseId) && s.sets.isNotEmpty)
         .toList()
       ..sort((a, b) => b.date.compareTo(a.date));
 
@@ -215,6 +271,9 @@ class _StatsScreenState extends State<StatsScreen> {
     return list.map((s) {
       final person = repo.people.where((p) => p.id == s.personId).toList();
       final name = person.isEmpty ? '—' : person.first.name;
+      final ex = repo.exercises.where((e) => e.id == s.exerciseId).toList();
+      // В режиме набора подписываем, какое упражнение набора сделали.
+      final label = bySet && ex.isNotEmpty ? '${ex.first.name}: ' : '';
       final setsStr = s.sets.map((e) => fmtSet(e)).join('   ');
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
@@ -224,24 +283,23 @@ class _StatsScreenState extends State<StatsScreen> {
             Text(
               formatDateShortRu(DateTime.parse(s.date)),
               style: TextStyle(
-                fontSize: 13,
-                color: Theme.of(context).colorScheme.primary,
-                fontWeight: FontWeight.w600,
-              ),
+                  fontSize: 13,
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600),
             ),
-            Text('$name: $setsStr'),
+            Text('$name: $label$setsStr'),
           ],
         ),
       );
     }).toList();
   }
 
-  /// Подходы человека за неделю, начинающуюся с [start].
-  List<SetEntry> _setsInWeek(String exerciseId, String personId, DateTime start) {
+  /// Подходы человека за неделю, начинающуюся с [start], по всем [ids].
+  List<SetEntry> _setsInWeek(Set<String> ids, String personId, DateTime start) {
     final end = start.add(const Duration(days: 7));
     final result = <SetEntry>[];
     for (final s in repo.sessions) {
-      if (s.exerciseId != exerciseId ||
+      if (!ids.contains(s.exerciseId) ||
           s.personId != personId ||
           s.sets.isEmpty) {
         continue;
@@ -254,6 +312,21 @@ class _StatsScreenState extends State<StatsScreen> {
     return result;
   }
 
+  /// Лучший рекорд среди всех упражнений набора.
+  SetEntry? _bestRecord(Set<String> ids, String personId) {
+    SetEntry? best;
+    for (final id in ids) {
+      final e = repo.personalRecord(id, personId);
+      if (e == null) continue;
+      if (best == null ||
+          (e.weight ?? 0) > (best.weight ?? 0) ||
+          ((e.weight ?? 0) == (best.weight ?? 0) && e.reps > best.reps)) {
+        best = e;
+      }
+    }
+    return best;
+  }
+
   /// Лучшие подходы: по весу × повторениям, не больше [count].
   List<SetEntry> _top(List<SetEntry> sets, int count) {
     final sorted = [...sets]
@@ -264,12 +337,9 @@ class _StatsScreenState extends State<StatsScreen> {
 
   /// График «лучший вес по датам» — по линии на каждого участника.
   Widget _progressSection() {
-    final exerciseId = selectedId;
-    if (exerciseId == null) return const SizedBox.shrink();
-
     final dates = <String>{};
     for (final s in repo.sessions) {
-      if (s.exerciseId == exerciseId && s.sets.any((e) => e.weight != null)) {
+      if (ids.contains(s.exerciseId) && s.sets.any((e) => e.weight != null)) {
         dates.add(s.date);
       }
     }
@@ -286,7 +356,7 @@ class _StatsScreenState extends State<StatsScreen> {
       for (final d in sorted) {
         double? best;
         for (final s in repo.sessions) {
-          if (s.exerciseId != exerciseId ||
+          if (!ids.contains(s.exerciseId) ||
               s.personId != p.id ||
               s.date != d) {
             continue;
