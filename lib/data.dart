@@ -242,6 +242,8 @@ class Repository {
   static const String _videoStorageKey = 'workout_video_storage';
   static const String _recordModeKey = 'workout_record_mode';
   static const String _groupPasswordKey = 'workout_group_password';
+  static const String _memberIdKey = 'workout_member_id';
+  static const String _groupCodeKey = 'workout_group_code';
 
   /// 'system' | 'light' | 'dark'
   String _themeName = 'dark';
@@ -269,6 +271,16 @@ class Repository {
   /// экспорт НЕ попадает — передаётся участникам устно.
   String _groupPassword = '';
   String get groupPassword => _groupPassword;
+
+  /// ID этого телефона в группе (стабильный, живёт в настройках).
+  /// Нужен, чтобы отличать участников при синхронизации и в QR-коде.
+  String _memberId = '';
+  String get memberId => _memberId;
+
+  /// Код группы (короткий, например «СБ-7K2»): по нему участники находят
+  /// друг друга и шифруют данные. Пусто — телефон не в группе.
+  String _groupCode = '';
+  String get groupCode => _groupCode;
 
   final List<Person> people = [];
   final List<Exercise> exercises = [];
@@ -338,6 +350,13 @@ class Repository {
     _videoStorage = prefs.getString(_videoStorageKey) ?? 'gallery';
     _recordMode = prefs.getString(_recordModeKey) ?? 'each';
     _groupPassword = prefs.getString(_groupPasswordKey) ?? '';
+    _memberId = prefs.getString(_memberIdKey) ?? '';
+    _groupCode = prefs.getString(_groupCodeKey) ?? '';
+    // ID создаём один раз при первом запуске — он не меняется при обновлении.
+    if (_memberId.isEmpty) {
+      _memberId = _uid();
+      await prefs.setString(_memberIdKey, _memberId);
+    }
   }
 
   Future<void> setRecordMode(String mode) async {
@@ -350,6 +369,22 @@ class Repository {
     _groupPassword = password.trim();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_groupPasswordKey, _groupPassword);
+  }
+
+  /// Вступить в группу по коду из QR. Пароль (ключ шифрования) задаётся
+  /// отдельно в Настройках — в QR его НЕ передаём (передаём устно).
+  Future<void> joinGroup(String code) async {
+    _groupCode = code.trim().toUpperCase();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_groupCodeKey, _groupCode);
+  }
+
+  /// Выйти из группы: записи тренировок НЕ удаляются, очищается только
+  /// принадлежность к группе.
+  Future<void> leaveGroup() async {
+    _groupCode = '';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_groupCodeKey);
   }
 
   Future<void> setThemeName(String value) async {

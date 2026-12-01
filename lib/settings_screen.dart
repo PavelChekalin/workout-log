@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data.dart';
 import 'coach_lines.dart';
+import 'group_screen.dart';
 import 'reminders.dart';
 import 'trainer_screen.dart';
 import 'transfer.dart';
@@ -427,6 +428,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   onTap: _sendWorkoutFile,
                 ),
               ],
+            ),
+          ),
+          const _SectionTitle('Группа и QR'),
+          Card(
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            elevation: 0,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            child: ListTile(
+              leading: const Icon(Icons.qr_code_2),
+              title: const Text('Группа, ID и QR-код'),
+              subtitle: Text(repo.groupCode.isEmpty
+                  ? 'Вы не в группе — вступите по QR друга'
+                  : 'Группа ${repo.groupCode} · ID ${repo.memberId.substring(0, repo.memberId.length > 8 ? 8 : repo.memberId.length)}'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(context,
+                  MaterialPageRoute(builder: (_) => const GroupScreen())),
             ),
           ),
           const _SectionTitle('Файлы для группы'),
