@@ -22,6 +22,9 @@ class _StatsScreenState extends State<StatsScreen> {
   String? selectedId;
   String? selectedSetId;
 
+  /// Имена участников, линии которых скрыты на графике (этап 3).
+  final Set<String> hiddenPeople = <String>{};
+
   /// id упражнений, по которым считаем статистику.
   Set<String> get ids {
     if (bySet) {
@@ -64,7 +67,8 @@ class _StatsScreenState extends State<StatsScreen> {
               ),
             )
           : ListView(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.fromLTRB(
+                  16, 16, 16, 16 + MediaQuery.of(context).viewPadding.bottom + 48),
               children: [
                 Text('Показывать:',
                     style: Theme.of(context).textTheme.bodySmall),
@@ -351,7 +355,8 @@ class _StatsScreenState extends State<StatsScreen> {
     }
     final sorted = dates.toList()..sort();
 
-    final series = repo.people.map((p) {
+    // Все линии (для легенды-фильтра) и видимые (для отрисовки).
+    final allSeries = repo.people.map((p) {
       final values = <double?>[];
       for (final d in sorted) {
         double? best;
@@ -369,37 +374,53 @@ class _StatsScreenState extends State<StatsScreen> {
         }
         values.add(best);
       }
-      return _Series(p.name, personColor(p.id), values);
+      return _Series(p.name, personColor(p.id), values, p.id);
     }).toList();
+    final visible = allSeries.where((s) => !hiddenPeople.contains(s.personId)).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          height: 190,
-          child: CustomPaint(
-            size: Size.infinite,
-            painter: _ChartPainter(series, Theme.of(context).colorScheme, sorted),
+        if (visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Text('Все линии скрыты — нажмите имя ниже, чтобы показать.',
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          )
+        else
+          SizedBox(
+            height: 190,
+            child: CustomPaint(
+              size: Size.infinite,
+              painter: _ChartPainter(visible, Theme.of(context).colorScheme, sorted),
+            ),
           ),
-        ),
         const SizedBox(height: 6),
+        Text('Кто на графике (нажмите, чтобы убрать/вернуть):',
+            style: TextStyle(
+                fontSize: 11.5,
+                color: Theme.of(context).colorScheme.onSurfaceVariant)),
+        const SizedBox(height: 4),
         Wrap(
-          spacing: 14,
+          spacing: 8,
           runSpacing: 4,
           children: [
-            for (final s in series)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 10,
-                    height: 10,
-                    decoration:
-                        BoxDecoration(color: s.color, shape: BoxShape.circle),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(s.label, style: const TextStyle(fontSize: 12)),
-                ],
+            for (final s in allSeries)
+              FilterChip(
+                avatar: Container(
+                  width: 10,
+                  height: 10,
+                  decoration: BoxDecoration(color: s.color, shape: BoxShape.circle),
+                ),
+                label: Text(s.label, style: const TextStyle(fontSize: 12)),
+                selected: !hiddenPeople.contains(s.personId),
+                onSelected: (on) => setState(() {
+                  if (on) {
+                    hiddenPeople.remove(s.personId);
+                  } else {
+                    hiddenPeople.add(s.personId);
+                  }
+                }),
               ),
           ],
         ),
@@ -413,7 +434,8 @@ class _Series {
   final String label;
   final Color color;
   final List<double?> values;
-  _Series(this.label, this.color, this.values);
+  final String personId;
+  _Series(this.label, this.color, this.values, this.personId);
 }
 
 /// Простой график без сторонних библиотек: сетка + ломаные линии по людям.
