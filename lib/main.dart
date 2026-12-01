@@ -7,12 +7,14 @@ import 'catalog.dart';
 import 'calendar_picker.dart';
 import 'coach_lines.dart';
 import 'data.dart';
+import 'data_notice_screen.dart';
 import 'kcal.dart';
 import 'onboarding_screen.dart';
 import 'programs.dart';
 import 'settings_screen.dart';
 import 'sets_screen.dart';
 import 'stats_screen.dart';
+import 'sync.dart';
 import 'trainer_apply.dart';
 import 'trial.dart';
 import 'trainer_logic.dart';
@@ -30,18 +32,35 @@ void main() async {
   await repo.init();
   await Trial.init();
   await ErrorLog.init();
+  final needNotice = await dataNoticeNeeded();
   appThemeMode.value = themeModeFromName(repo.themeName);
-  runApp(const WorkoutLogApp());
+  runApp(WorkoutLogApp(showDataNotice: needNotice));
   // Расписание напоминаний пересчитываем при каждом старте — так оно
   // переживает перезагрузку телефона и смену программ участников.
   if (repo.remindersOn) {
     final (h, m) = Reminders.parseTime(repo.remindersTime);
     Reminders.reschedule(repo, enabled: true, hour: h, minute: m);
   }
+  // Офлайн-очередь: если прошлый раз не удалось отправить — повторим.
+  SyncService.instance.flushIfPending(repo);
 }
 
-class WorkoutLogApp extends StatelessWidget {
-  const WorkoutLogApp({super.key});
+class WorkoutLogApp extends StatefulWidget {
+  final bool showDataNotice;
+  const WorkoutLogApp({super.key, this.showDataNotice = false});
+
+  @override
+  State<WorkoutLogApp> createState() => _WorkoutLogAppState();
+}
+
+class _WorkoutLogAppState extends State<WorkoutLogApp> {
+  late bool _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _notice = widget.showDataNotice;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +72,11 @@ class WorkoutLogApp extends StatelessWidget {
         theme: buildAppTheme(Brightness.light),
         darkTheme: buildAppTheme(Brightness.dark),
         themeMode: mode,
-        home: const _TrialGate(),
+        home: _notice
+            ? DataNoticeScreen(
+                onDone: () => setState(() => _notice = false),
+              )
+            : const _TrialGate(),
       ),
     );
   }

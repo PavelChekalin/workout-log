@@ -244,6 +244,7 @@ class Repository {
   static const String _groupPasswordKey = 'workout_group_password';
   static const String _memberIdKey = 'workout_member_id';
   static const String _groupCodeKey = 'workout_group_code';
+  static const String _updatedKey = 'workout_updated_ms';
 
   /// 'system' | 'light' | 'dark'
   String _themeName = 'dark';
@@ -281,6 +282,10 @@ class Repository {
   /// друг друга и шифруют данные. Пусто — телефон не в группе.
   String _groupCode = '';
   String get groupCode => _groupCode;
+
+  /// Метка последнего изменения (мс) — для разрешения конфликтов при sync.
+  int _lastUpdatedMs = 0;
+  int get lastUpdatedMs => _lastUpdatedMs;
 
   final List<Person> people = [];
   final List<Exercise> exercises = [];
@@ -352,6 +357,7 @@ class Repository {
     _groupPassword = prefs.getString(_groupPasswordKey) ?? '';
     _memberId = prefs.getString(_memberIdKey) ?? '';
     _groupCode = prefs.getString(_groupCodeKey) ?? '';
+    _lastUpdatedMs = prefs.getInt(_updatedKey) ?? 0;
     // ID создаём один раз при первом запуске — он не меняется при обновлении.
     if (_memberId.isEmpty) {
       _memberId = _uid();
@@ -553,8 +559,10 @@ class Repository {
   }
 
   Future<void> save() async {
+    _lastUpdatedMs = DateTime.now().millisecondsSinceEpoch;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefsKey, jsonEncode(_toJson()));
+    await prefs.setInt(_updatedKey, _lastUpdatedMs);
   }
 
   // ---------- Люди ----------

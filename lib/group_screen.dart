@@ -14,6 +14,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'data.dart';
+import 'sync.dart';
 
 /// Формат строки QR: WLG1|base64(JSON). Префикс отличает наш QR от чужих
 /// (например, от QR «Моста»).
@@ -116,6 +117,20 @@ class _GroupScreenState extends State<GroupScreen> {
             label: const Text('Сканировать QR группы'),
           ),
           const SizedBox(height: 8),
+          if (inGroup) ...[
+            OutlinedButton.icon(
+              onPressed: _syncNow,
+              icon: const Icon(Icons.cloud_upload_outlined),
+              label: const Text('Отправить копию на сервер'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _pullFromServer,
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: const Text('Забрать свежую копию с сервера'),
+            ),
+            const SizedBox(height: 8),
+          ],
           if (inGroup)
             OutlinedButton.icon(
               onPressed: _confirmLeave,
@@ -194,6 +209,71 @@ class _GroupScreenState extends State<GroupScreen> {
     setState(() {});
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('Вы в группе $code')));
+  }
+
+  Future<void> _syncNow() async {
+    final res = await SyncService.instance.push(repo);
+    if (!mounted) return;
+    if (res.ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Копия отправлена (зашифрована)')));
+      return;
+    }
+    if (res.conflict) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('На сервере свежее — заберите копию кнопкой ниже')));
+      return;
+    }
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(res.error)));
+  }
+
+  /// Забрать свежую копию: расшифровать кодом группы и заменить локальную.
+  Future<void> _pullFromServer() async {
+    final got = await SyncService.instance.pull(repo);
+    if (got == null || !mounted) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('На сервере нет копии или нет связи')));
+      }
+      return;
+    }
+    final (blob, updated) = got;
+    if (updated <= repo.lastUpdatedMs) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Локальная копия не старше серверной')));
+      return;
+    }
+    final plain = decryptForSync(blob, repo.groupCode);
+    if (plain == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не расшифровалось — проверьте код группы')));
+      return;
+    }
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Забрать свежую копию?'),
+        content: const Text('Текущие записи на телефоне будут ЗАМЕНЕНЫ копией с сервера.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Заменить')),
+        ],
+      ),
+    );
+    if (yes != true || !mounted) return;
+    if (repo.importJson(plain)) {
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Копия с сервера загружена')));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Файл повреждён — ничего не изменено')));
+    }
   }
 
   Future<void> _confirmLeave() async {

@@ -1,0 +1,16 @@
+[Unit]
+Description=WorkoutLog sync API (encrypted blobs)
+After=network.target
+
+[Service]
+Type=simple
+User=wl
+EnvironmentFile=/etc/wl-api.env
+ExecStart=/usr/bin/node /opt/wl/wl-api.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
