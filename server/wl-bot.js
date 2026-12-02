@@ -104,6 +104,7 @@ async function notifyAdmin(text) {
 
 async function handle(msg) {
   const chatId = msg.chat.id;
+  console.log('CHAT_ID=' + chatId + ' FROM=@' + (msg.from.username || msg.from.id) + ' TEXT=' + (msg.text || '').slice(0, 40));
   const text = (msg.text || '').trim();
   const state = loadState();
   const s = state[chatId] || { step: 0, answers: [] };
