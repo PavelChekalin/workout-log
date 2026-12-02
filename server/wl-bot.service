@@ -1,0 +1,16 @@
+[Unit]
+Description=WorkoutLog review bot (feedback -> unlock code)
+After=network.target
+
+[Service]
+Type=simple
+User=wlb
+EnvironmentFile=/etc/wlb.env
+ExecStart=/usr/bin/node /opt/wlb/wl-bot.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

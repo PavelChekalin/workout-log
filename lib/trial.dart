@@ -25,6 +25,10 @@ class Trial {
   /// Новый код для следующего человека — добавить сюда строкой.
   static const List<String> _codes = [
     'WSL-2026',
+    'WL-TPOLOVO-2026',
+    'WL-DIMA-2026',
+    'WL-ANTON-2026',
+    'WL-REVIEW-2026',
   ];
 
   /// Дата первого запуска (null — ещё не запомнили).
