@@ -8,6 +8,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'data.dart';
 import 'coach_lines.dart';
@@ -481,6 +482,77 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ),
+          if (!Trial.unlocked) ...[
+            const _SectionTitle('Пробный период'),
+            Builder(
+              builder: (context) {
+                final left = Trial.daysLeft;
+                final soon = left <= 7;
+                return Card(
+                  color: soon
+                      ? Theme.of(context).colorScheme.errorContainer
+                      : Theme.of(context).colorScheme.surfaceContainerHigh,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(soon ? Icons.hourglass_bottom : Icons.event_note,
+                                color: soon
+                                    ? Theme.of(context).colorScheme.error
+                                    : Theme.of(context).colorScheme.primary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                soon
+                                    ? 'Пробный период заканчивается: '
+                                        'осталось $left ${_daysWord(left)}'
+                                    : 'Пробный период: осталось $left ${_daysWord(left)}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Успей написать отзыв боту ${Trial.botMention} — '
+                          'он пришлёт код, и приложение останется '
+                          'разблокированным навсегда. Код можно ввести '
+                          'в любой момент, даже после окончания срока.',
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant),
+                        ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final uri = Uri.parse(Trial.botUrl);
+                              if (await canLaunchUrl(uri)) {
+                                await launchUrl(uri,
+                                    mode: LaunchMode.externalApplication);
+                              }
+                            },
+                            icon: const Icon(Icons.send, size: 18),
+                            label: Text('Открыть ${Trial.botMention}'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
           const _SectionTitle('О приложении'),
           Card(
             color: Theme.of(context).colorScheme.surfaceContainerHigh,
@@ -1080,6 +1152,14 @@ class _PersonDialogState extends State<_PersonDialog> {
       ],
     );
   }
+}
+
+/// Склонение «день/дня/дней» для счётчика триала.
+String _daysWord(int n) {
+  final mod10 = n % 10, mod100 = n % 100;
+  if (mod10 == 1 && mod100 != 11) return 'день';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'дня';
+  return 'дней';
 }
 
 class _SectionTitle extends StatelessWidget {

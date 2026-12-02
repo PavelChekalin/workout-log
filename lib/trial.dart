@@ -1,7 +1,9 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 // ============ Триал ============
 
@@ -12,6 +14,11 @@ class Trial {
   static const int days = 30;
   static const String _startKey = 'workout_trial_start';
   static const String _unlockedKey = 'workout_unlocked';
+
+  ///Юзернейм ТГ-бота, который выдаёт код за отзыв.
+  static const String botUsername = 'WorkoutLogReviewBot';
+  static String get botUrl => 'https://t.me/$botUsername';
+  static String get botMention => '@$botUsername';
 
   /// Коды разблокировки. Сравниваются без регистра, пробелов и дефисов,
   /// так что «wsl 2026» и «WSL-2026» — одно и то же.
@@ -126,12 +133,42 @@ class _TrialLockScreenState extends State<TrialLockScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Тридцать дней триала прошли. Введи код разблокировки — '
-                  'он присылается в Телеграме, напиши за ним.',
+                  'Пробный период закончился. Напиши короткий отзыв в '
+                  'Телеграме — бот взамен пришлёт код разблокировки. '
+                  'Введи его ниже.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(height: 1.35, color: theme.colorScheme.onSurfaceVariant),
+                  style: TextStyle(
+                      height: 1.35, color: theme.colorScheme.onSurfaceVariant),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    onPressed: () async {
+                      final uri = Uri.parse(Trial.botUrl);
+                      if (await canLaunchUrl(uri)) {
+                        await launchUrl(uri,
+                            mode: LaunchMode.externalApplication);
+                      }
+                    },
+                    icon: const Icon(Icons.send),
+                    label: Text('Написать отзыв: ${Trial.botMention}'),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                TextButton.icon(
+                  onPressed: () async {
+                    await Clipboard.setData(
+                        ClipboardData(text: Trial.botMention));
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                          content: Text('Имя бота скопировано')));
+                    }
+                  },
+                  icon: const Icon(Icons.copy, size: 16),
+                  label: const Text('Скопировать имя бота'),
+                ),
+                const SizedBox(height: 16),
                 TextField(
                   controller: _controller,
                   autofocus: true,
